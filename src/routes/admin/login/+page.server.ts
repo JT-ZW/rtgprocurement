@@ -1,0 +1,33 @@
+import { fail, redirect } from '@sveltejs/kit';
+import { createClient } from '@supabase/supabase-js';
+import { getServiceSupabaseConfig } from '$lib/server/supabase-config';
+
+export const actions = {
+  default: async ({ request, locals }) => {
+    const form = await request.formData();
+    const email = String(form.get('email') || '').trim().toLowerCase();
+    const password = String(form.get('password') || '');
+    if (!email || !password) return fail(400, { message: 'Enter your email address and password.', email });
+
+    const { data, error } = await locals.supabase.auth.signInWithPassword({ email, password });
+    if (error || !data.user) return fail(400, { message: 'The email or password is incorrect.', email });
+
+    const { data: admin } = await locals.supabase
+      .from('admin_users').select('id,is_active').eq('auth_user_id', data.user.id).maybeSingle();
+    if (!admin?.is_active) {
+      await locals.supabase.auth.signOut();
+      return fail(403, { message: 'This account does not have active administration access.', email });
+    }
+    const { url, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
+    await service.from('admin_users').update({ last_login: new Date().toISOString() }).eq('id', admin.id);
+    await service.from('audit_logs').insert({
+      user_type: 'admin', admin_id: admin.id, admin_email: email, user_email: email,
+      action: 'ADMIN_LOGIN', action_description: 'Administrator signed in successfully.',
+      resource_type: 'admin_user', resource_id: admin.id, resource_name: email,
+      target_type: 'admin_user', target_id: admin.id,
+      metadata: { authentication_provider: 'supabase' }
+    });
+    throw redirect(303, '/admin/dashboard');
+  }
+};

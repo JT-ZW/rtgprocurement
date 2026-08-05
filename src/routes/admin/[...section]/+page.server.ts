@@ -1,0 +1,261 @@
+import { getServiceSupabaseConfig } from '$lib/server/supabase-config';
+import { createClient } from '@supabase/supabase-js';
+import { error, fail, redirect } from '@sveltejs/kit';
+import { ADMIN_ROLES, isEmail, passwordPolicyError } from '$lib/server/validation';
+import { businessCategories } from '$lib/constants';
+import { getTrustedAppOrigin } from '$lib/server/app-origin';
+
+async function requireAdmin(locals: App.Locals) {
+  const { user } = await locals.safeGetSession();
+  if (!user) throw redirect(303, '/admin/login');
+  const { data: admin } = await locals.supabase
+    .from('admin_users').select('id,email,full_name,role,is_active').eq('auth_user_id', user.id).maybeSingle();
+  if (!admin?.is_active) throw redirect(303, '/admin/login');
+  return { user, admin };
+}
+
+export const load = async ({ locals, params }) => {
+  const { admin } = await requireAdmin(locals);
+  const section = params.section || 'dashboard';
+  if (section === 'users/admin' && admin.role !== 'SYSTEM_ADMIN') {
+    throw error(403, 'System Administrator access required');
+  }
+  if (section === 'users/vendors' && !['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER'].includes(admin.role)) {
+    throw error(403, 'Procurement Manager access required');
+  }
+  const db = locals.supabase;
+  let payload: Record<string, unknown> = {};
+
+  if (section === 'dashboard') {
+    const [{ data: suppliers }, { data: documents }, { data: changes }, { data: threads }] = await Promise.all([
+      db.from('suppliers').select('id,company_name,email,business_category,status,country,city,created_at,submitted_at,reviewed_at,activity_status,business_size').order('created_at', { ascending: false }).limit(5000),
+      db.from('documents').select('id,verification_status,expiry_date,is_archived,supplier_id,suppliers(status)').eq('is_archived', false),
+      db.from('profile_change_requests').select('id,status').eq('status', 'PENDING'),
+      db.from('message_threads').select('id,is_archived,updated_at').eq('is_archived', false)
+    ]);
+    const all = suppliers || [];
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const previousMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const approved = all.filter((supplier) => supplier.status === 'APPROVED');
+    const pendingReview = all.filter((supplier) => supplier.status === 'SUBMITTED');
+    const underReview = all.filter((supplier) => supplier.status === 'UNDER_REVIEW');
+    const approvedThisMonth = approved.filter((supplier) => supplier.reviewed_at && new Date(supplier.reviewed_at) >= monthStart);
+    const registrationsThisMonth = all.filter((supplier) => supplier.created_at && new Date(supplier.created_at) >= monthStart);
+    const registrationsLastMonth = all.filter((supplier) => supplier.created_at && new Date(supplier.created_at) >= previousMonthStart && new Date(supplier.created_at) < monthStart);
+    const approvedLastMonth = approved.filter((supplier) => supplier.reviewed_at && new Date(supplier.reviewed_at) >= previousMonthStart && new Date(supplier.reviewed_at) < monthStart);
+    const reviewDurations = all.filter((supplier) => ['APPROVED', 'REJECTED'].includes(supplier.status) && supplier.submitted_at && supplier.reviewed_at).map((supplier) => (new Date(supplier.reviewed_at).getTime() - new Date(supplier.submitted_at).getTime()) / 86400000).filter((days) => Number.isFinite(days) && days >= 0);
+    const expiry = { expired: 0, within30: 0, within60: 0, within90: 0 };
+    for (const document of (documents || []) as any[]) {
+      const supplierStatus = Array.isArray(document.suppliers) ? document.suppliers[0]?.status : document.suppliers?.status;
+      if (supplierStatus !== 'APPROVED' || document.verification_status === 'REJECTED' || !document.expiry_date) continue;
+      const days = (new Date(document.expiry_date).getTime() - now.getTime()) / 86400000;
+      if (days < 0) expiry.expired += 1;
+      else if (days <= 30) expiry.within30 += 1;
+      else if (days <= 60) expiry.within60 += 1;
+      else if (days <= 90) expiry.within90 += 1;
+    }
+    const trend = Array.from({ length: 6 }, (_, offset) => {
+      const start = new Date(now.getFullYear(), now.getMonth() - (5 - offset), 1);
+      const end = new Date(now.getFullYear(), now.getMonth() - (4 - offset), 1);
+      const inRange = (date: string | null) => Boolean(date && new Date(date) >= start && new Date(date) < end);
+      return { label: start.toLocaleDateString('en', { month: 'short' }), registrations: all.filter((s) => inRange(s.created_at)).length, approvals: approved.filter((s) => inRange(s.reviewed_at)).length, rejections: all.filter((s) => s.status === 'REJECTED' && inRange(s.reviewed_at)).length };
+    });
+    const weeklyTrend = Array.from({ length: 8 }, (_, offset) => {
+      const end = new Date(now);
+      end.setHours(0, 0, 0, 0);
+      end.setDate(end.getDate() - (7 - offset) * 7);
+      const start = new Date(end);
+      start.setDate(start.getDate() - 6);
+      const next = new Date(end);
+      next.setDate(next.getDate() + 7);
+      const inRange = (date: string | null) => Boolean(date && new Date(date) >= start && new Date(date) < next);
+      return { label: start.toLocaleDateString('en', { day: 'numeric', month: 'short' }), registrations: all.filter((s) => inRange(s.created_at)).length, approvals: approved.filter((s) => inRange(s.reviewed_at)).length, rejections: all.filter((s) => s.status === 'REJECTED' && inRange(s.reviewed_at)).length };
+    });
+    const categoryCounts = new Map<string, number>();
+    for (const supplier of approved) categoryCounts.set(supplier.business_category || 'OTHER', (categoryCounts.get(supplier.business_category || 'OTHER') || 0) + 1);
+    const locationCounts = new Map<string, number>();
+    for (const supplier of approved) locationCounts.set(supplier.city || supplier.country || 'Unknown', (locationCounts.get(supplier.city || supplier.country || 'Unknown') || 0) + 1);
+    payload = { suppliers: all, documents: documents || [], changes: changes || [], threads: threads || [], dashboard: { totalApproved: approved.length, pendingReview: pendingReview.length, underReview: underReview.length, approvedThisMonth: approvedThisMonth.length, registrationsThisMonth: registrationsThisMonth.length, registrationsLastMonth: registrationsLastMonth.length, approvedLastMonth: approvedLastMonth.length, expiry, averageReviewDays: reviewDurations.length ? Math.round(reviewDurations.reduce((sum, days) => sum + days, 0) / reviewDurations.length * 10) / 10 : null, trend, weeklyTrend, categories: [...categoryCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([label, count]) => ({ label, count })), locations: [...locationCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([label, count]) => ({ label, count })), companies: approved.slice(0, 5).map((supplier) => ({ label: supplier.company_name, count: 1 })) } };
+  } else if (['suppliers', 'users/vendors', 'reports', 'sustainability', 'suspended'].includes(section)) {
+    let query = db.from('suppliers').select('*').order('created_at', { ascending: false }).limit(1000);
+    if (section === 'suspended') query = query.eq('status', 'SUSPENDED');
+    const { data, error: queryError } = await query;
+    if (queryError) throw error(500, queryError.message);
+    if (section === 'sustainability') {
+      const approved = (data || []).filter((supplier: any) => supplier.status === 'APPROVED');
+      const { data: people } = await db.from('supplier_key_persons').select('supplier_id,gender,date_of_birth').in('supplier_id', approved.map((supplier: any) => supplier.id));
+      const peopleBySupplier = new Map<string, any[]>();
+      for (const person of people || []) peopleBySupplier.set(person.supplier_id, [...(peopleBySupplier.get(person.supplier_id) || []), person]);
+      const enriched = approved.map((supplier: any) => {
+        const directors = peopleBySupplier.get(supplier.id) || [];
+        const femaleDirectors = directors.filter((person) => String(person.gender || '').toUpperCase() === 'FEMALE').length;
+        const youthDirectors = directors.filter((person) => person.date_of_birth && (Date.now() - new Date(person.date_of_birth).getTime()) / 31557600000 < 35).length;
+        return { ...supplier, director_count: directors.length, female_directors: femaleDirectors, youth_directors: youthDirectors, women_owned: directors.length > 0 && femaleDirectors / directors.length > 0.5, youth_owned: directors.length > 0 && youthDirectors / directors.length > 0.5 };
+      });
+      const categories = new Map<string, number>();
+      const sizes = new Map<string, number>();
+      for (const supplier of enriched) { categories.set(supplier.business_category || 'OTHER', (categories.get(supplier.business_category || 'OTHER') || 0) + 1); sizes.set(supplier.business_size || 'UNCLASSIFIED', (sizes.get(supplier.business_size || 'UNCLASSIFIED') || 0) + 1); }
+      payload = { suppliers: data || [], sustainability: { suppliers: enriched, total: enriched.length, local: enriched.filter((s: any) => s.country === 'Zimbabwe').length, womenOwned: enriched.filter((s: any) => s.women_owned).length, youthOwned: enriched.filter((s: any) => s.youth_owned).length, farmers: enriched.filter((s: any) => s.is_small_scale_farmer).length, directors: enriched.reduce((sum: number, s: any) => sum + s.director_count, 0), femaleDirectors: enriched.reduce((sum: number, s: any) => sum + s.female_directors, 0), youthDirectors: enriched.reduce((sum: number, s: any) => sum + s.youth_directors, 0), categories: [...categories.entries()].sort((a, b) => b[1] - a[1]), sizes: [...sizes.entries()] } };
+    } else payload = { suppliers: data || [] };
+  } else if (section === 'expiry') {
+    const { data } = await db.from('documents')
+      .select('*,suppliers(id,company_name,email,status)')
+      .eq('is_archived', false).not('expiry_date', 'is', null).order('expiry_date').limit(1000);
+    payload = { documents: data || [] };
+  } else if (section === 'audit') {
+    const { data } = await db.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(500);
+    payload = { logs: data || [] };
+  } else if (section === 'messages') {
+    const { data } = await db.from('message_threads')
+      .select('*,suppliers(id,company_name,email),messages(id,content,sender_type,created_at,is_read)')
+      .order('updated_at', { ascending: false }).limit(200);
+    payload = { threads: data || [] };
+  } else if (section === 'profile-changes') {
+    const { data } = await db.from('profile_change_requests')
+      .select('*,suppliers(id,company_name,email)').order('created_at', { ascending: false }).limit(500);
+    payload = { changes: data || [] };
+  } else if (section === 'users/admin') {
+    const { data } = await db.from('admin_users').select('id,email,full_name,role,is_active,created_at,last_login').order('created_at', { ascending: false });
+    payload = { admins: data || [] };
+  } else if (section === 'register-supplier') {
+    payload = {};
+  } else {
+    throw error(404, 'Administration page not found');
+  }
+  return { section, admin, ...payload };
+};
+
+const value = (form: FormData, key: string) => String(form.get(key) || '').trim();
+
+export const actions = {
+  createAdmin: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (admin.role !== 'SYSTEM_ADMIN') return fail(403, { message: 'Only a System Administrator can create internal users.' });
+    const form = await request.formData();
+    const email = value(form, 'email').toLowerCase();
+    const fullName = value(form, 'full_name');
+    const role = value(form, 'role') || 'PROCUREMENT_OFFICER';
+    const password = value(form, 'password');
+    if (!isEmail(email) || !fullName || fullName.length > 150) return fail(400, { message: 'Enter a valid name and email address.' });
+    if (!ADMIN_ROLES.includes(role as (typeof ADMIN_ROLES)[number])) return fail(400, { message: 'Choose a valid procurement role.' });
+    const passwordError = passwordPolicyError(password);
+    if (passwordError) return fail(400, { message: passwordError });
+    const { url, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
+    const { data, error: authError } = await service.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { role } });
+    if (authError || !data.user) return fail(400, { message: authError?.message || 'Could not create the user.' });
+    const { error: profileError } = await service.from('admin_users').insert({
+      auth_user_id: data.user.id, email, full_name: fullName, role, is_active: true, password_hash: 'SUPABASE_AUTH'
+    });
+    if (profileError) {
+      await service.auth.admin.deleteUser(data.user.id);
+      return fail(400, { message: profileError.message });
+    }
+    await service.from('audit_logs').insert({
+      user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email,
+      action: 'ADMIN_USER_CREATED', action_description: `Created internal user ${fullName} with role ${role}.`,
+      resource_type: 'admin_user', resource_id: data.user.id, resource_name: fullName,
+      target_type: 'admin_user', target_id: data.user.id,
+      metadata: { email, role }
+    });
+    return { success: true, message: 'Internal user created.' };
+  },
+  updateVendorAccount: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (!['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER'].includes(admin.role)) return fail(403, { message: 'You do not have permission to manage vendor accounts.' });
+    const form = await request.formData();
+    const authUserId = value(form, 'auth_user_id');
+    const email = value(form, 'email').toLowerCase();
+    const password = value(form, 'password');
+    if (!authUserId || (!email && !password)) return fail(400, { message: 'Provide an email or a new password.' });
+    if (email && !isEmail(email)) return fail(400, { message: 'Enter a valid email address.' });
+    const passwordError = password ? passwordPolicyError(password) : null;
+    if (passwordError) return fail(400, { message: passwordError });
+    const { url: supabaseUrl, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
+    const { data: vendor, error: vendorError } = await service.from('suppliers').select('id,company_name,email,auth_user_id').eq('auth_user_id', authUserId).maybeSingle();
+    if (vendorError || !vendor) return fail(404, { message: 'The selected account is not a vendor account.' });
+    const updates: { email?: string; password?: string } = {};
+    if (email) updates.email = email;
+    if (password) updates.password = password;
+    if (email) {
+      const { error: supplierError } = await service.from('suppliers').update({ email }).eq('auth_user_id', authUserId);
+      if (supplierError) return fail(400, { message: supplierError.message });
+    }
+    const { error: authError } = await service.auth.admin.updateUserById(authUserId, updates);
+    if (authError) {
+      if (email) await service.from('suppliers').update({ email: vendor.email }).eq('id', vendor.id);
+      return fail(400, { message: authError.message });
+    }
+    await service.from('audit_logs').insert({
+      user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email,
+      action: 'VENDOR_ACCOUNT_UPDATED', action_description: `Updated account credentials for ${vendor.company_name}.`,
+      resource_type: 'supplier', resource_id: vendor.id, resource_name: vendor.company_name,
+      target_type: 'supplier', target_id: vendor.id,
+      metadata: { email_changed: Boolean(email), password_reset: Boolean(password) }
+    });
+    return { success: true, message: 'Vendor account updated.' };
+  },
+  registerSupplier: async ({ request, locals, url }) => {
+    const { admin } = await requireAdmin(locals);
+    const form = await request.formData();
+    const category = value(form, 'business_category');
+    const email = value(form, 'email').toLowerCase();
+    const required = ['company_name','contact_person_name','phone','street_address','city','state_province','country'];
+    if (!isEmail(email) || !businessCategories.some(([key]) => key === category) || required.some((field) => !value(form, field))) {
+      return fail(400, { message: 'Complete all required company, contact, and address fields.' });
+    }
+    if (!value(form, 'registration_number') || !value(form, 'tax_id')) {
+      return fail(400, { message: 'Registration number and tax ID are required for this admin-led formal supplier flow.' });
+    }
+    const { url: supabaseUrl, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
+    const { data: auth, error: authError } = await service.auth.admin.inviteUserByEmail(email, {
+      redirectTo: `${getTrustedAppOrigin(url.origin)}/auth/callback?next=/reset-password`,
+      data: { role: 'VENDOR' }
+    });
+    if (authError || !auth.user) return fail(400, { message: authError?.message || 'Could not invite vendor access.' });
+    const { data: supplier, error: insertError } = await service.from('suppliers').insert({
+      auth_user_id: auth.user.id,
+      company_name: value(form, 'company_name'),
+      business_category: category,
+      registration_number: value(form, 'registration_number') || null,
+      tax_id: value(form, 'tax_id') || null,
+      years_in_business: Number(value(form, 'years_in_business') || 0),
+      contact_person_name: value(form, 'contact_person_name'),
+      contact_person_title: value(form, 'contact_person_title') || 'Contact',
+      email,
+      phone: value(form, 'phone'),
+      street_address: value(form, 'street_address'),
+      city: value(form, 'city'),
+      state_province: value(form, 'state_province'),
+      postal_code: value(form, 'postal_code') || null,
+      country: value(form, 'country') || 'Zimbabwe',
+      // Keep the application editable until people, references, and all configured
+      // documents are complete. Only the hardened submission RPC may advance it.
+      status: 'INCOMPLETE',
+      submitted_at: null,
+      registered_by_admin: true,
+      registered_by_admin_email: admin.email
+    }).select('id').single();
+    if (insertError || !supplier) {
+      await service.auth.admin.deleteUser(auth.user.id);
+      return fail(400, { message: insertError?.message || 'Could not create supplier.' });
+    }
+    const { error: categoryError } = await service.from('supplier_categories').insert({ supplier_id: supplier.id, category });
+    if (categoryError) {
+      await service.from('suppliers').delete().eq('id', supplier.id);
+      await service.auth.admin.deleteUser(auth.user.id);
+      return fail(400, { message: categoryError.message });
+    }
+    await service.from('audit_logs').insert({
+      user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email,
+      action: 'ADMIN_REGISTERED_SUPPLIER', action_description: `Created supplier application for ${value(form, 'company_name')}.`,
+      resource_type: 'supplier', resource_id: supplier.id, resource_name: value(form, 'company_name'),
+      target_type: 'supplier', target_id: supplier.id,
+      metadata: { email, category }
+    });
+    return { success: true, message: 'Supplier created as an editable application. Supabase has sent the vendor invitation email.' };
+  }
+};

@@ -1,0 +1,55 @@
+<script lang="ts">
+  import { enhance } from '$app/forms';
+  import { page } from '$app/state';
+  import { LockKeyhole, CheckCircle2 } from '@lucide/svelte';
+  let { form }: { form?: { message?: string; email?: string } } = $props();
+  let submitting = $state(false);
+  const notice = $derived(page.url.searchParams.get('reason') === 'idle'
+    ? 'You were signed out after 15 minutes of inactivity. Sign in to continue.'
+    : page.url.searchParams.get('password') === 'reset'
+      ? 'Your password was updated successfully. Sign in with your new password.'
+      : page.url.searchParams.get('recovery') === 'expired'
+        ? 'That password reset session has expired. Request a new secure link.'
+        : page.url.searchParams.get('recovery') === 'failed'
+          ? 'That password reset link is invalid or has expired.'
+          : '');
+</script>
+
+<svelte:head><title>Supplier Login | RTG</title></svelte:head>
+<div class="auth-shell">
+  <section class="auth-art">
+    <a class="brand" href="/"><img class="brand-logo" src="/RTG%20Logo.png" alt="RTG Logo"/><span>Supplier Portal</span></a>
+    <div class="auth-art-copy">
+      <p class="eyebrow" style="color:#8cd7ef">Welcome back</p>
+      <h1>Keep your supplier relationship moving.</h1>
+      <p>Track your application, manage documents, receive compliance alerts, and speak directly with procurement.</p>
+      <div class="auth-points"><span>✓ Secure access</span><span>✓ Saved applications</span><span>✓ RTG procurement support</span></div>
+    </div>
+    <div class="cluster small"><CheckCircle2 size={18}/> Secure supplier access</div>
+  </section>
+  <main class="auth-panel">
+    <form class="auth-form stack" method="POST" onsubmit={() => localStorage.setItem('rtg:last-authenticated-activity', String(Date.now()))} use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }}>
+      <div class="auth-heading">
+        <div class="brand-mark"><LockKeyhole size={20}/></div>
+        <h2 style="margin-top:18px">Welcome back</h2>
+        <p class="muted">Sign in to manage your registration.</p>
+      </div>
+      {#if notice}<div class="alert success">{notice}</div>{/if}
+      {#if form?.message}<div class="alert error">{form.message}</div>{/if}
+      <div class="field"><label for="email">Email address</label><input id="email" name="email" type="email" autocomplete="email" value={form?.email || ''} required/></div>
+      <div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required/></div>
+      <a class="small" href="/vendor/forgot-password" style="color:var(--blue);font-weight:700">Forgot your password?</a>
+      <button class="btn auth-submit" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in securely'}</button>
+      <p class="small muted">New supplier? <a href="/register" style="color:var(--blue);font-weight:700">Create an account</a></p>
+      <p class="small"><a href="/" class="muted">← Return to the website</a></p>
+    </form>
+  </main>
+</div>
+
+<style>
+  .auth-art-copy { max-width: 470px; }
+  .auth-points { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 24px; color: #d8f4ff; font-size: .88rem; }
+  .auth-heading { margin-bottom: 4px; }
+  .auth-submit { width: 100%; min-height: 48px; }
+  @media (max-width: 760px) { .auth-shell { min-height: 100vh; } .auth-art { min-height: 250px; } }
+</style>
