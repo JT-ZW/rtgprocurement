@@ -8,7 +8,7 @@ ALTER TABLE public.suppliers
   ADD COLUMN IF NOT EXISTS phone_encrypted text,
   ADD COLUMN IF NOT EXISTS tax_id_encrypted text,
   ADD COLUMN IF NOT EXISTS email_encrypted text,
-  ADD COLUMN IF NOT EXISTS encryption_key_version text;
+  ADD COLUMN IF NOT EXISTS encryption_key_version text; 
 
 COMMENT ON COLUMN public.suppliers.contact_person_name_encrypted IS 'AES-256-GCM ciphertext; key managed outside the database.';
 COMMENT ON COLUMN public.suppliers.phone_encrypted IS 'AES-256-GCM ciphertext; key managed outside the database.';

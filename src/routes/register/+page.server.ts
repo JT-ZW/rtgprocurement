@@ -130,6 +130,7 @@ export const actions = {
     if (categories.some((category) => !validCategories.has(category))) return fail(400, { message: 'Choose only recognised RTG business categories.', stage: 'details' });
     if (isFarmer && !isZimbabwe) return fail(400, { message: 'Small-scale farmer registration is available only for Zimbabwean suppliers.' });
     if (!isFarmer && (!text(form, 'registration_number') || !text(form, 'tax_id'))) return fail(400, { message: 'Formal suppliers must provide a registration number and tax ID.' });
+    if (!isFarmer && !/^\d+$/.test(text(form, 'tax_id'))) return fail(400, { message: isZimbabwe ? 'ZIMRA Tax Identification Number must contain exactly 10 digits.' : 'Tax Identification Number must contain numbers only.', stage: 'details' });
     if (!isFarmer && isZimbabwe && !/^\d{10}$/.test(text(form, 'tax_id'))) return fail(400, { message: 'ZIMRA Tax Identification Number must contain exactly 10 digits.', stage: 'details' });
     if (categories.includes('OTHER') && text(form, 'other_category_name').length < 2) return fail(400, { message: 'Describe the products or services covered by the Other category.' });
     if (directors.length < 1) return fail(400, { message: isFarmer ? 'Complete the farmer contact details.' : 'Add at least one director.', stage: 'details' });

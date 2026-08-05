@@ -21,7 +21,8 @@ const expected = [
   '065_audit_user_type_default.sql',
   '066_enterprise_audit_normalization.sql',
   '067_document_upload_size_limit.sql',
-  '068_encrypted_supplier_fields.sql'
+  '068_encrypted_supplier_fields.sql',
+  '069_compliance_job.sql'
 ];
 
 const failures = [];

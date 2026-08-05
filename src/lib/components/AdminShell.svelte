@@ -28,6 +28,18 @@
   let supplierOpen = $state(true);
   let procurementOpen = $state(true);
   let usersOpen = $state(true);
+  let toast = $state<{ message: string; success: boolean } | null>(null);
+  let lastToastMessage = '';
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  $effect(() => {
+    const message = (page as any).form?.message as string | undefined;
+    if (!message || message === lastToastMessage) return;
+    lastToastMessage = message;
+    toast = { message, success: Boolean((page as any).form?.success) };
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast = null; }, 5000);
+  });
 
   async function logout() {
     await getSupabase().auth.signOut();
@@ -80,6 +92,11 @@
       </div>
       <div class="cluster"><NotificationMenu recipientId={profile?.id} recipientType="admin"/><span class="badge active">Secure workspace</span></div>
     </header>
+    {#if toast}<div class:error-toast={!toast.success} class:success-toast={toast.success} class="admin-toast" role="status">{toast.message}</div>{/if}
     {@render children()}
   </main>
 </div>
+
+<style>
+  .admin-toast{position:fixed;right:24px;top:88px;z-index:100;max-width:min(440px,calc(100vw - 40px));padding:13px 17px;border-radius:10px;color:#fff;font-size:.84rem;font-weight:700;box-shadow:0 12px 30px rgba(10,30,50,.2);animation:toast-in .2s ease-out}.success-toast{background:#28724c}.error-toast{background:#b92d32}@keyframes toast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
+</style>

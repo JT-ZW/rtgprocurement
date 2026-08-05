@@ -12,8 +12,16 @@
   let submitting = $state(false);
   let evidenceFile = $state<HTMLInputElement | null>(null);
   let evidenceUploading = $state(false);
+  let bulkVerifying = $state(false);
   let rejectingDocument = $state<string | null>(null);
   let reviewAction = $state<'REJECTED' | 'NEED_MORE_INFO' | null>(null);
+  let localToast = $state<{ message: string; success: boolean } | null>(null);
+  let localToastTimer: ReturnType<typeof setTimeout> | undefined;
+  function showToast(message: string, success = false) {
+    localToast = { message, success };
+    if (localToastTimer) clearTimeout(localToastTimer);
+    localToastTimer = setTimeout(() => { localToast = null; }, 5000);
+  }
   const canDecide = $derived(['SYSTEM_ADMIN','PROCUREMENT_MANAGER'].includes(data.admin.role));
   const evaluationForm = $derived(data.documents.find((document: any) => document.document_type === 'EVALUATION_FORM'));
   const mandatoryRequirements = $derived((data.requirements || []).filter((item: any) => item.is_mandatory));
@@ -21,20 +29,20 @@
   const unverifiedDocuments = $derived(data.documents.filter((document: any) => document.document_type !== 'EVALUATION_FORM' && !document.is_archived && document.verification_status !== 'VERIFIED'));
   async function viewDocument(document: any) {
     const { data: signed, error } = await getSupabase().storage.from('supplier-documents').createSignedUrl(document.s3_key, 300);
-    if (error) alert(error.message); else window.open(signed.signedUrl, '_blank', 'noopener');
+    if (error) showToast(error.message); else window.open(signed.signedUrl, '_blank', 'noopener');
   }
   async function uploadEvidence() {
     const file = evidenceFile?.files?.[0];
-    if (!file) return alert('Choose a PDF file first.');
-    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) return alert('Evidence must be a PDF file.');
-    if (file.size > 5 * 1024 * 1024) return alert('Files must be 5 MB or smaller.');
+    if (!file) return showToast('Choose a PDF file first.');
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) return showToast('Evidence must be a PDF file.');
+    if (file.size > 5 * 1024 * 1024) return showToast('Files must be 5 MB or smaller.');
     evidenceUploading = true;
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const path = `${data.supplier.id}/EVALUATION_FORM/${crypto.randomUUID()}-${safeName}`;
     const db = getSupabase();
     try {
       const { error: uploadError } = await db.storage.from('supplier-documents').upload(path, file, { contentType: 'application/pdf' });
-      if (uploadError) return alert(uploadError.message);
+      if (uploadError) return showToast(uploadError.message);
       const payload = new FormData();
       payload.set('document_type', 'EVALUATION_FORM');
       payload.set('path', path);
@@ -47,10 +55,11 @@
         const message = result.type === 'failure'
           ? (result.data as { message?: string } | undefined)?.message
           : (result.error as { message?: string } | undefined)?.message;
-        return alert(message || 'Evidence could not be saved.');
+        return showToast(message || 'Evidence could not be saved.');
       }
       if (evidenceFile) evidenceFile.value = '';
       await invalidateAll();
+      showToast('Supplier evaluation form uploaded successfully.', true);
     } finally {
       evidenceUploading = false;
     }
@@ -58,6 +67,7 @@
 </script>
 
 <AdminShell profile={data.admin}>
+  {#if localToast}<div class:error-toast={!localToast.success} class:success-toast={localToast.success} class="supplier-toast" role="status">{localToast.message}</div>{/if}
   <div class="page">
     <div class="container stack">
       <a class="cluster small muted" href="/admin/suppliers"><ArrowLeft size={16}/> Back to suppliers</a>
@@ -105,7 +115,7 @@
             {/each}
           </div>
         </section>
-        <div class="card card-pad bulk-actions"><div><strong>Bulk document operations</strong><p class="small muted">Verify all currently pending documents after reviewing the uploaded evidence.</p></div><form method="POST" action="?/bulkVerifyDocuments" use:enhance><button class="btn" disabled={!canDecide}>Verify all pending</button></form></div>
+        <div class="card card-pad bulk-actions"><div><strong>Bulk document operations</strong><p class="small muted">Verify all currently pending documents after reviewing the uploaded evidence.</p></div><form method="POST" action="?/bulkVerifyDocuments" use:enhance={() => { bulkVerifying = true; return async ({ update }) => { await update(); bulkVerifying = false; }; }}><button class="btn" disabled={!canDecide || bulkVerifying}>{#if bulkVerifying}<span class="spinner" aria-hidden="true"></span> Verifying…{:else}Verify all pending{/if}</button></form></div>
         <div class="card table-wrap"><table><thead><tr><th>Document</th><th>Uploaded</th><th>Expiry</th><th>Verification</th><th>Actions</th></tr></thead><tbody>
           {#each data.documents as document}
             <tr><td><strong>{statusLabel(document.document_type)}</strong><div class="small muted">{document.file_name}</div>{#if document.verification_comments}<div class="small" style="color:var(--danger)">{document.verification_comments}</div>{/if}</td><td>{formatDate(document.uploaded_at)}</td><td>{formatDate(document.expiry_date)}</td><td><StatusBadge value={document.verification_status}/></td><td><div class="document-actions"><button class="btn secondary sm" onclick={() => viewDocument(document)}><Download size={14}/> View</button>{#if document.verification_status === 'PENDING'}<div class="button-row"><form method="POST" action="?/verifyDocument" use:enhance><input type="hidden" name="document_id" value={document.id}/><input type="hidden" name="decision" value="VERIFIED"/><input type="hidden" name="expiry_date" value={document.expiry_date || ''}/><button class="btn success sm" disabled={!canDecide}><CheckCircle2 size={14}/> Verify</button></form><button class="btn danger sm" disabled={!canDecide} onclick={() => rejectingDocument = rejectingDocument === document.id ? null : document.id}>Reject</button></div>{#if rejectingDocument === document.id}<form class="reject-form" method="POST" action="?/verifyDocument" use:enhance><input type="hidden" name="document_id" value={document.id}/><input type="hidden" name="decision" value="REJECTED"/><textarea name="comments" required minlength="5" placeholder="Reason for rejection"></textarea><button class="btn danger sm" disabled={!canDecide}>Confirm rejection</button></form>{/if}{/if}</div></td></tr>
@@ -161,7 +171,7 @@
   .details{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:20px 0 0}.details div{border-bottom:1px solid var(--line);padding-bottom:12px}.details dt{color:var(--muted);font-size:.76rem;margin-bottom:4px}.details dd{margin:0;font-weight:700}
   .timeline{margin-top:20px}.timeline article{display:grid;grid-template-columns:20px 1fr;gap:12px;position:relative;padding-bottom:20px}.timeline article::before{content:'';position:absolute;left:7px;top:13px;bottom:0;border-left:2px solid var(--line)}.timeline i{width:16px;height:16px;background:var(--blue-2);border:4px solid #dff4fc;border-radius:50%;z-index:1}
   .requirement-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.requirement{display:grid;grid-template-columns:22px 1fr;gap:8px;padding:10px;border:1px solid var(--line);border-radius:9px}
-  .bulk-actions{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:16px 0}.bulk-actions p{margin:4px 0 0}.document-actions{display:grid;gap:8px;min-width:230px}.button-row{display:flex;gap:8px}.reject-form{display:grid;gap:8px}.reject-form textarea{min-height:62px}
+  .supplier-toast{position:fixed;right:24px;top:88px;z-index:100;max-width:min(440px,calc(100vw - 40px));padding:13px 17px;border-radius:10px;color:#fff;font-size:.84rem;font-weight:700;box-shadow:0 12px 30px rgba(10,30,50,.2)}.success-toast{background:#28724c}.error-toast{background:#b92d32}.spinner{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite;vertical-align:-2px}@keyframes spin{to{transform:rotate(360deg)}}.bulk-actions{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:16px 0}.bulk-actions p{margin:4px 0 0}.document-actions{display:grid;gap:8px;min-width:230px}.button-row{display:flex;gap:8px}.reject-form{display:grid;gap:8px}.reject-form textarea{min-height:62px}
   .evidence-column{order:1;grid-column:1/-1}.decision-card{order:2;grid-column:1/-1}.decision-buttons{display:flex;flex-wrap:wrap;gap:10px}.decision-buttons form{display:contents}.decision-reason{margin-top:4px;padding-top:16px;border-top:1px solid var(--line)}
   @media(max-width:700px){.details{grid-template-columns:1fr}.grid-3>section{grid-column:span 1!important}}
 </style>

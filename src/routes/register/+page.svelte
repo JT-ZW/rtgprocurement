@@ -51,6 +51,7 @@
   let initialized = false;
   let selected = $state<string[]>([]);
   let country = $state('');
+  let taxIdValue = $state('');
   let isFarmer = $state(false);
   let directors = $state<Director[]>([{ full_name: '', gender: 'MALE', date_of_birth: '' }]);
   let references = $state<Reference[]>([blankReference()]);
@@ -89,6 +90,7 @@
   ]);
   const passwordStrong = $derived(passwordMinLength && passwordHasUppercase && passwordHasLowercase && passwordHasNumber && passwordHasSpecial);
   const passwordMatches = $derived(confirmPassword.length > 0 && password === confirmPassword);
+  const taxIdError = $derived(!isFarmer && taxIdValue.length > 0 && (country === 'Zimbabwe' ? !/^\d{10}$/.test(taxIdValue) : !/^\d+$/.test(taxIdValue)) ? (country === 'Zimbabwe' ? 'Enter exactly 10 digits.' : 'Numbers only.') : '');
 
   $effect(() => {
     const requestedStep = Number(page.url.searchParams.get('step'));
@@ -307,7 +309,7 @@
             {:else}
               <div><div class="split"><span class="section-label">Business Categories * <small>(select up to 6)</small></span><span class="small muted">{selected.length}/6 selected</span></div><div class="category-grid">{#each businessCategories as [value, label]}<label class:selected={selected.includes(value)} class="category-option"><input type="checkbox" checked={selected.includes(value)} disabled={selected.length >= 6 && !selected.includes(value)} onchange={() => toggleCategory(value)}/>{label}</label>{/each}</div></div>
               {#if selected.includes('OTHER')}<div class="field"><label for="other_category_name">Please specify your business category *</label><input id="other_category_name" name="other_category_name" required placeholder="e.g. Event Management Services"/><small>Relevant supporting documents can be added in the Documents step.</small></div>{/if}
-              <div class="grid-2"><div class="field"><label for="registration_number">Registration Number *</label><input id="registration_number" name="registration_number" required/></div><div class="field"><label for="tax_id">{country === 'Zimbabwe' ? 'ZIMRA Tax Identification Number' : 'Tax Identification Number'} *</label><input id="tax_id" name="tax_id" inputmode={country === 'Zimbabwe' ? 'numeric' : 'text'} pattern={country === 'Zimbabwe' ? '\\d{10}' : undefined} minlength={country === 'Zimbabwe' ? 10 : undefined} maxlength={country === 'Zimbabwe' ? 10 : 100} required/></div></div>
+            <div class="grid-2"><div class="field"><label for="registration_number">Registration Number *</label><input id="registration_number" name="registration_number" required/></div><div class="field"><label for="tax_id">{country === 'Zimbabwe' ? 'ZIMRA Tax Identification Number' : 'Tax Identification Number'} *</label><input id="tax_id" name="tax_id" bind:value={taxIdValue} inputmode="numeric" pattern={country === 'Zimbabwe' ? '\\d{10}' : '\\d+'} minlength={country === 'Zimbabwe' ? 10 : 1} maxlength={country === 'Zimbabwe' ? 10 : 100} oninput={(event) => { event.currentTarget.value = event.currentTarget.value.replace(/\D/g, ''); taxIdValue = event.currentTarget.value; }} required/>{#if taxIdError}<small class="status-error">{taxIdError}</small>{/if}</div></div>
             {/if}
             <div class="grid-2"><div class="field"><label for="years_in_business">Years in Business *</label><input id="years_in_business" name="years_in_business" type="number" min="0" max="200" required/></div><div class="field"><label for="employee_count">Number of Employees *</label><input id="employee_count" name="employee_count" type="number" min="0" required/></div></div>
             <div class="field"><label for="website">Website</label><input id="website" name="website" type="text" inputmode="url" placeholder="www.rtgafrica.com"/></div>
@@ -446,6 +448,7 @@
   .feedback-toast span { font-size: .88rem; line-height: 1.45; }
   .feedback-toast.success { border-color:#9dd9bd;border-left-color:var(--success);background:#effcf5;color:#12613d; }
   :global(.grid-2), :global(.grid-3) { gap: 13px; }
+  .form-body[action*="createAccount"] { max-width: 680px; margin-inline: auto; }
   @media (max-width: 1100px) { .category-grid { grid-template-columns: repeat(3, 1fr); } }
   @media (max-width: 950px) { .category-grid { grid-template-columns: repeat(2, 1fr); } .upload-row { grid-template-columns: 1fr 1fr; } }
   @media (max-width: 680px) { .registration-shell { width: min(100% - 20px, 1180px); } .form-head, .form-body { padding: 20px 17px; } .form-head { align-items: flex-start; } .category-grid, .upload-row, .completion-layout { grid-template-columns: 1fr; } .document-title { align-items: flex-start; flex-wrap: wrap; } .form-actions { flex-wrap: wrap; } .form-actions .btn { flex: 1; } .document-progress { align-items: flex-start; flex-direction: column; width: 100%; } .document-progress > div { width: 100%; flex: 0 0 8px; } }

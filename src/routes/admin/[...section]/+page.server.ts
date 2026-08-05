@@ -9,7 +9,7 @@ async function requireAdmin(locals: App.Locals) {
   const { user } = await locals.safeGetSession();
   if (!user) throw redirect(303, '/admin/login');
   const { data: admin } = await locals.supabase
-    .from('admin_users').select('id,email,full_name,role,is_active').eq('auth_user_id', user.id).maybeSingle();
+    .from('admin_users').select('id,auth_user_id,email,full_name,role,is_active').eq('auth_user_id', user.id).maybeSingle();
   if (!admin?.is_active) throw redirect(303, '/admin/login');
   return { user, admin };
 }
@@ -75,8 +75,14 @@ export const load = async ({ locals, params }) => {
     const categoryCounts = new Map<string, number>();
     for (const supplier of approved) categoryCounts.set(supplier.business_category || 'OTHER', (categoryCounts.get(supplier.business_category || 'OTHER') || 0) + 1);
     const locationCounts = new Map<string, number>();
-    for (const supplier of approved) locationCounts.set(supplier.city || supplier.country || 'Unknown', (locationCounts.get(supplier.city || supplier.country || 'Unknown') || 0) + 1);
-    payload = { suppliers: all, documents: documents || [], changes: changes || [], threads: threads || [], dashboard: { totalApproved: approved.length, pendingReview: pendingReview.length, underReview: underReview.length, approvedThisMonth: approvedThisMonth.length, registrationsThisMonth: registrationsThisMonth.length, registrationsLastMonth: registrationsLastMonth.length, approvedLastMonth: approvedLastMonth.length, expiry, averageReviewDays: reviewDurations.length ? Math.round(reviewDurations.reduce((sum, days) => sum + days, 0) / reviewDurations.length * 10) / 10 : null, trend, weeklyTrend, categories: [...categoryCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([label, count]) => ({ label, count })), locations: [...locationCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([label, count]) => ({ label, count })), companies: approved.slice(0, 5).map((supplier) => ({ label: supplier.company_name, count: 1 })) } };
+    const countryCounts = new Map<string, number>();
+    for (const supplier of approved) {
+      const location = supplier.city || supplier.country || 'Unknown';
+      const country = supplier.country || 'Unknown';
+      locationCounts.set(location, (locationCounts.get(location) || 0) + 1);
+      countryCounts.set(country, (countryCounts.get(country) || 0) + 1);
+    }
+    payload = { suppliers: all, documents: documents || [], changes: changes || [], threads: threads || [], dashboard: { totalApproved: approved.length, pendingReview: pendingReview.length, underReview: underReview.length, approvedThisMonth: approvedThisMonth.length, registrationsThisMonth: registrationsThisMonth.length, registrationsLastMonth: registrationsLastMonth.length, approvedLastMonth: approvedLastMonth.length, expiry, averageReviewDays: reviewDurations.length ? Math.round(reviewDurations.reduce((sum, days) => sum + days, 0) / reviewDurations.length * 10) / 10 : null, trend, weeklyTrend, categories: [...categoryCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([label, count]) => ({ label, count })), locations: [...locationCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([label, count]) => ({ label, count })), countries: [...countryCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([label, count]) => ({ label, count })) } };
   } else if (['suppliers', 'users/vendors', 'reports', 'sustainability', 'suspended'].includes(section)) {
     let query = db.from('suppliers').select('*').order('created_at', { ascending: false }).limit(1000);
     if (section === 'suspended') query = query.eq('status', 'SUSPENDED');
@@ -116,7 +122,7 @@ export const load = async ({ locals, params }) => {
       .select('*,suppliers(id,company_name,email)').order('created_at', { ascending: false }).limit(500);
     payload = { changes: data || [] };
   } else if (section === 'users/admin') {
-    const { data } = await db.from('admin_users').select('id,email,full_name,role,is_active,created_at,last_login').order('created_at', { ascending: false });
+    const { data } = await db.from('admin_users').select('id,auth_user_id,email,full_name,role,is_active,created_at,last_login').order('created_at', { ascending: false });
     payload = { admins: data || [] };
   } else if (section === 'register-supplier') {
     payload = {};
@@ -129,6 +135,15 @@ export const load = async ({ locals, params }) => {
 const value = (form: FormData, key: string) => String(form.get(key) || '').trim();
 
 export const actions = {
+  runComplianceCheck: async ({ locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (!['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER'].includes(admin.role)) return fail(403, { message: 'You do not have permission to run compliance checks.' });
+    const { url, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
+    const { data, error: jobError } = await service.rpc('run_document_compliance_job_baas');
+    if (jobError) return fail(400, { message: jobError.message });
+    return { success: true, message: `Compliance check completed. ${data?.suspended_suppliers || 0} supplier(s) suspended.` };
+  },
   createAdmin: async ({ request, locals }) => {
     const { admin } = await requireAdmin(locals);
     if (admin.role !== 'SYSTEM_ADMIN') return fail(403, { message: 'Only a System Administrator can create internal users.' });
@@ -167,8 +182,9 @@ export const actions = {
     const form = await request.formData();
     const authUserId = value(form, 'auth_user_id');
     const email = value(form, 'email').toLowerCase();
+    const companyName = value(form, 'company_name');
     const password = value(form, 'password');
-    if (!authUserId || (!email && !password)) return fail(400, { message: 'Provide an email or a new password.' });
+    if (!authUserId || (!email && !password && !companyName)) return fail(400, { message: 'Provide an account detail to update.' });
     if (email && !isEmail(email)) return fail(400, { message: 'Enter a valid email address.' });
     const passwordError = password ? passwordPolicyError(password) : null;
     if (passwordError) return fail(400, { message: passwordError });
@@ -179,8 +195,8 @@ export const actions = {
     const updates: { email?: string; password?: string } = {};
     if (email) updates.email = email;
     if (password) updates.password = password;
-    if (email) {
-      const { error: supplierError } = await service.from('suppliers').update({ email }).eq('auth_user_id', authUserId);
+    if (email || companyName) {
+      const { error: supplierError } = await service.from('suppliers').update({ ...(email ? { email } : {}), ...(companyName ? { company_name: companyName } : {}) }).eq('auth_user_id', authUserId);
       if (supplierError) return fail(400, { message: supplierError.message });
     }
     const { error: authError } = await service.auth.admin.updateUserById(authUserId, updates);
@@ -193,9 +209,57 @@ export const actions = {
       action: 'VENDOR_ACCOUNT_UPDATED', action_description: `Updated account credentials for ${vendor.company_name}.`,
       resource_type: 'supplier', resource_id: vendor.id, resource_name: vendor.company_name,
       target_type: 'supplier', target_id: vendor.id,
-      metadata: { email_changed: Boolean(email), password_reset: Boolean(password) }
+      metadata: { email_changed: Boolean(email), password_reset: Boolean(password), company_name_changed: Boolean(companyName) }
     });
     return { success: true, message: 'Vendor account updated.' };
+  },
+  updateAdminAccount: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (admin.role !== 'SYSTEM_ADMIN') return fail(403, { message: 'Only a System Administrator can manage internal accounts.' });
+    const form = await request.formData();
+    const authUserId = value(form, 'auth_user_id');
+    const email = value(form, 'email').toLowerCase();
+    const fullName = value(form, 'full_name');
+    const role = value(form, 'role');
+    const active = value(form, 'is_active') !== 'false';
+    if (!authUserId || !isEmail(email) || !fullName || !ADMIN_ROLES.includes(role as (typeof ADMIN_ROLES)[number])) return fail(400, { message: 'Enter a valid name, email, and role.' });
+    const { url, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
+    const { error: authError } = await service.auth.admin.updateUserById(authUserId, { email, user_metadata: { role } });
+    if (authError) return fail(400, { message: authError.message });
+    const { error: profileError } = await service.from('admin_users').update({ email, full_name: fullName, role, is_active: active }).eq('auth_user_id', authUserId);
+    if (profileError) return fail(400, { message: profileError.message });
+    await service.from('audit_logs').insert({ user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email, action: 'ADMIN_USER_UPDATED', action_description: `Updated internal user ${fullName}.`, resource_type: 'admin_user', resource_id: authUserId, resource_name: fullName, target_type: 'admin_user', target_id: authUserId, metadata: { email, role, is_active: active } });
+    return { success: true, message: 'Internal account updated.' };
+  },
+  sendPasswordReset: async ({ request, locals, url }) => {
+    const { admin } = await requireAdmin(locals);
+    const form = await request.formData();
+    const email = value(form, 'email').toLowerCase();
+    if (!isEmail(email)) return fail(400, { message: 'A valid account email is required.' });
+    const { url: supabaseUrl, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
+    const { error: resetError } = await service.auth.resetPasswordForEmail(email, { redirectTo: `${getTrustedAppOrigin(url.origin)}/reset-password` });
+    if (resetError) return fail(400, { message: resetError.message });
+    await service.from('audit_logs').insert({ user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email, action: 'PASSWORD_RESET_REQUESTED', action_description: `Triggered a password reset email for ${email}.`, resource_type: 'auth_user', resource_id: email, resource_name: email, target_type: 'auth_user', target_id: email, metadata: { email } });
+    return { success: true, message: 'A password reset link has been sent to the account email.' };
+  },
+  deleteAccount: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (admin.role !== 'SYSTEM_ADMIN') return fail(403, { message: 'Only a System Administrator can delete accounts.' });
+    const form = await request.formData();
+    const authUserId = value(form, 'auth_user_id');
+    const accountType = value(form, 'account_type');
+    if (!authUserId || !['vendor', 'admin'].includes(accountType)) return fail(400, { message: 'Invalid account selected.' });
+    if (accountType === 'admin' && authUserId === admin.auth_user_id) return fail(400, { message: 'You cannot delete your own active account.' });
+    const { url, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
+    if (accountType === 'vendor') await service.from('suppliers').delete().eq('auth_user_id', authUserId);
+    else await service.from('admin_users').delete().eq('auth_user_id', authUserId);
+    const { error: authError } = await service.auth.admin.deleteUser(authUserId);
+    if (authError) return fail(400, { message: authError.message });
+    await service.from('audit_logs').insert({ user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email, action: 'ACCOUNT_DELETED', action_description: `Deleted ${accountType} account ${authUserId}.`, resource_type: 'auth_user', resource_id: authUserId, resource_name: authUserId, target_type: accountType, target_id: authUserId, metadata: { account_type: accountType } });
+    return { success: true, message: 'Account deleted.' };
   },
   registerSupplier: async ({ request, locals, url }) => {
     const { admin } = await requireAdmin(locals);
