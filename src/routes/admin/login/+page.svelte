@@ -1,9 +1,10 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { page } from '$app/state';
-  import { ShieldCheck } from '@lucide/svelte';
+  import { ShieldCheck, Eye, EyeOff } from '@lucide/svelte';
   let { form }: { form?: { message?: string; email?: string } } = $props();
   let submitting = $state(false);
+  let showPassword = $state(false);
   const notice = $derived(page.url.searchParams.get('reason') === 'idle'
     ? 'You were signed out after 15 minutes of inactivity. Sign in to continue.'
     : page.url.searchParams.get('password') === 'reset'
@@ -36,10 +37,16 @@
       {#if notice}<div class="alert success">{notice}</div>{/if}
       {#if form?.message}<div class="alert error">{form.message}</div>{/if}
       <div class="field"><label for="email">Email address</label><input id="email" name="email" type="email" autocomplete="email" value={form?.email || ''} required/></div>
-      <div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required/></div>
+      <div class="field"><label for="password">Password</label><div class="password-wrap"><input id="password" name="password" type={showPassword ? 'text' : 'password'} autocomplete="current-password" required/><button class="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onclick={() => showPassword = !showPassword}>{#if showPassword}<EyeOff size={18}/>{:else}<Eye size={18}/>{/if}</button></div></div>
       <a class="small" href="/admin/forgot-password" style="color:var(--blue);font-weight:700">Forgot your password?</a>
       <button class="btn" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in securely'}</button>
       <p class="small"><a href="/" class="muted">← Return to supplier website</a></p>
     </form>
   </main>
 </div>
+<style>
+  .password-wrap { position: relative; }
+  .password-wrap input { width: 100%; padding-right: 46px; }
+  .password-toggle { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: 0; background: transparent; color: #687386; cursor: pointer; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 7px; }
+  .password-toggle:hover { background: #edf3f7; color: var(--blue); }
+</style>

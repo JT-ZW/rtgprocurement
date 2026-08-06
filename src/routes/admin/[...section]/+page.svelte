@@ -10,7 +10,7 @@
   import autoTable from 'jspdf-autotable';
   import {
     Building2, Clock3, CheckCircle2, AlertTriangle, Search, Plus, Download,
-    FileText, Send, Leaf, Users, RefreshCw, Eye, ShieldBan, Tags
+    FileText, Send, Leaf, Users, RefreshCw, Eye, EyeOff, ShieldBan, Tags
   } from '@lucide/svelte';
 
   let { data, form }: { data: any; form?: { message?: string; success?: boolean } } = $props();
@@ -33,6 +33,8 @@
   let sustainabilityOwnership = $state('');
   let reportCategoryPage = $state(1);
   let reportPreviewOpen = $state(false);
+  let showAdminCreatePassword = $state(false);
+  let showVendorManagePassword = $state(false);
   const db = getSupabase();
   const suppliers = $derived((data.suppliers || []).filter((s: any) =>
     (!search || `${s.company_name} ${s.email} ${s.registration_number || ''}`.toLowerCase().includes(search.toLowerCase())) &&
@@ -258,7 +260,7 @@
             <div class="field"><label for="full_name">Full name</label><input id="full_name" name="full_name" required/></div>
             <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" required/></div>
             <div class="field"><label for="role">Role</label><select id="role" name="role"><option>PROCUREMENT_OFFICER</option><option>PROCUREMENT_MANAGER</option><option>SYSTEM_ADMIN</option></select></div>
-            <div class="field"><label for="password">Temporary password</label><input id="password" name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required/><small>At least 12 characters with uppercase, lowercase, number, and special characters.</small></div>
+            <div class="field"><label for="password">Temporary password</label><div class="password-wrap"><input id="password" name="password" type={showAdminCreatePassword ? 'text' : 'password'} minlength="12" maxlength="128" autocomplete="new-password" required/><button class="password-toggle" type="button" aria-label={showAdminCreatePassword ? 'Hide password' : 'Show password'} onclick={() => showAdminCreatePassword = !showAdminCreatePassword}>{#if showAdminCreatePassword}<EyeOff size={17}/>{:else}<Eye size={17}/>{/if}</button></div><small>At least 12 characters with uppercase, lowercase, number, and special characters.</small></div>
             <button class="btn"><Plus size={17}/> Create user</button>
           </form>
           <div class="card table-wrap" style="grid-column:span 2"><table><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead><tbody>
@@ -312,6 +314,7 @@
   .message-grid{display:grid;grid-template-columns:330px 1fr;gap:18px}.thread-list{max-height:680px;overflow:auto}.thread-list button{width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);padding:15px;background:white;display:grid;gap:4px;cursor:pointer}.thread-list button.active{background:#edf8fc}.thread-list span,.thread-list small{color:var(--muted);font-size:.78rem}.conversation{height:450px;overflow:auto;padding:20px 0;display:flex;flex-direction:column;gap:10px}.conversation article{background:#eef2f5;padding:10px 13px;border-radius:10px;max-width:75%;align-self:flex-start}.conversation article.mine{align-self:flex-end;background:#dff3fb}.conversation p{margin:0}.conversation small{color:var(--muted)}
   .danger-text{color:var(--danger)!important}
   .vendor-action-cell{display:flex;align-items:center;gap:7px;position:relative}.vendor-action-cell details{position:relative}.vendor-action-cell summary{list-style:none}.vendor-action-cell summary::-webkit-details-marker{display:none}.vendor-action-cell details summary{font-size:0;background:var(--blue);color:#fff;border-color:var(--blue)}.vendor-action-cell details summary::after{content:'Manage';font-size:.85rem}.vendor-action-cell:has(details)>a{display:none}.inline-account-actions{position:absolute;right:0;top:42px;z-index:30;width:290px;display:grid;gap:8px;padding:14px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}.inline-account-actions form{display:grid;gap:7px}.inline-account-actions label{display:grid;gap:4px;font-size:.72rem;font-weight:700;color:var(--muted)}.inline-account-actions input{width:100%;padding:8px;border:1px solid var(--line);border-radius:7px}.inline-account-actions form+form{padding-top:8px;border-top:1px solid var(--line)}
+  .password-wrap{position:relative}.password-wrap input{width:100%;padding-right:44px}.password-toggle{position:absolute;right:7px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:32px;height:32px;border:0;border-radius:7px;background:transparent;color:#687386;cursor:pointer}.password-toggle:hover{background:#edf3f7;color:var(--blue)}
   .report-filters{margin-bottom:18px}.report-filters + .grid-4{margin-top:18px}.report-summary{margin-top:18px;gap:18px}.summary-list{display:grid;gap:11px;margin-top:14px}.summary-list>div{padding:8px 0;border-bottom:1px solid var(--line)}.summary-list>div:last-child{border-bottom:0}.report-size-summary{margin-top:18px}.summary-chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}.summary-chips span{display:grid;gap:3px;min-width:110px;padding:12px;border-radius:10px;background:#f4f8fb;color:var(--muted);font-size:.75rem}.summary-chips strong{font-size:1.25rem;color:var(--navy)}.sustainability-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:18px 0}.sustainability-filters + .grid-4{margin-top:18px}
   .category-summary{min-width:0}.category-pagination{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:.75rem;color:var(--muted)}
   .modal-backdrop{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:24px;background:rgba(7,35,65,.46)}.report-preview{width:min(980px,100%);max-height:min(820px,calc(100vh - 48px));overflow:auto;padding:24px}.report-preview h2{margin:3px 0 4px}.preview-meta{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0 12px}.preview-meta span{padding:12px;border:1px solid var(--line);border-radius:9px;background:#f7fafc;color:var(--muted);font-size:.78rem}.preview-meta strong{display:block;color:var(--navy);font-size:1.15rem}.preview-filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}.preview-filters span{padding:6px 9px;border-radius:99px;background:#edf5fa;color:var(--muted);font-size:.74rem}.preview-table{max-height:370px;overflow:auto}.preview-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
