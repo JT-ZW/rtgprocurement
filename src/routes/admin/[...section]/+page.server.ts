@@ -90,19 +90,44 @@ export const load = async ({ locals, params }) => {
     if (queryError) throw error(500, queryError.message);
     if (section === 'sustainability') {
       const approved = (data || []).filter((supplier: any) => supplier.status === 'APPROVED');
-      const { data: people } = await db.from('supplier_key_persons').select('supplier_id,gender,date_of_birth').in('supplier_id', approved.map((supplier: any) => supplier.id));
+      const approvedIds = approved.map((supplier: any) => supplier.id);
+      const [{ data: people }, { data: sustainabilityDocuments }, { data: requirementGroups }, { data: requirementOptions }] = await Promise.all([
+        approvedIds.length ? db.from('supplier_key_persons').select('supplier_id,gender,date_of_birth').in('supplier_id', approvedIds) : Promise.resolve({ data: [] as any[] }),
+        approvedIds.length ? db.from('documents').select('supplier_id,document_type,verification_status,expiry_date,file_name').in('supplier_id', approvedIds).eq('is_archived', false) : Promise.resolve({ data: [] as any[] }),
+        db.from('document_requirement_groups').select('id,group_code,category,label,description,is_mandatory,requirement_level').eq('scope', 'CATEGORY').order('sort_order'),
+        db.from('document_requirement_options').select('group_id,document_type,label')
+      ]);
       const peopleBySupplier = new Map<string, any[]>();
       for (const person of people || []) peopleBySupplier.set(person.supplier_id, [...(peopleBySupplier.get(person.supplier_id) || []), person]);
+      const documentsBySupplier = new Map<string, any[]>();
+      for (const document of sustainabilityDocuments || []) documentsBySupplier.set(document.supplier_id, [...(documentsBySupplier.get(document.supplier_id) || []), document]);
+      const optionsByGroup = new Map<string, any[]>();
+      for (const option of requirementOptions || []) optionsByGroup.set(option.group_id, [...(optionsByGroup.get(option.group_id) || []), option]);
+      const categoryNames = (supplier: any) => Array.isArray(supplier.business_category) ? supplier.business_category : String(supplier.business_category || 'OTHER').split(/[,;|]/).map((value) => value.trim()).filter(Boolean);
       const enriched = approved.map((supplier: any) => {
         const directors = peopleBySupplier.get(supplier.id) || [];
         const femaleDirectors = directors.filter((person) => String(person.gender || '').toUpperCase() === 'FEMALE').length;
         const youthDirectors = directors.filter((person) => person.date_of_birth && (Date.now() - new Date(person.date_of_birth).getTime()) / 31557600000 < 35).length;
-        return { ...supplier, director_count: directors.length, female_directors: femaleDirectors, youth_directors: youthDirectors, women_owned: directors.length > 0 && femaleDirectors / directors.length > 0.5, youth_owned: directors.length > 0 && youthDirectors / directors.length > 0.5 };
+        return { ...supplier, director_count: directors.length, female_directors: femaleDirectors, youth_directors: youthDirectors, women_owned: directors.length > 0 && femaleDirectors / directors.length > 0.5, youth_owned: directors.length > 0 && youthDirectors / directors.length > 0.5, categories: categoryNames(supplier), documents: documentsBySupplier.get(supplier.id) || [] };
       });
       const categories = new Map<string, number>();
       const sizes = new Map<string, number>();
       for (const supplier of enriched) { categories.set(supplier.business_category || 'OTHER', (categories.get(supplier.business_category || 'OTHER') || 0) + 1); sizes.set(supplier.business_size || 'UNCLASSIFIED', (sizes.get(supplier.business_size || 'UNCLASSIFIED') || 0) + 1); }
-      payload = { suppliers: data || [], sustainability: { suppliers: enriched, total: enriched.length, local: enriched.filter((s: any) => s.country === 'Zimbabwe').length, womenOwned: enriched.filter((s: any) => s.women_owned).length, youthOwned: enriched.filter((s: any) => s.youth_owned).length, farmers: enriched.filter((s: any) => s.is_small_scale_farmer).length, directors: enriched.reduce((sum: number, s: any) => sum + s.director_count, 0), femaleDirectors: enriched.reduce((sum: number, s: any) => sum + s.female_directors, 0), youthDirectors: enriched.reduce((sum: number, s: any) => sum + s.youth_directors, 0), categories: [...categories.entries()].sort((a, b) => b[1] - a[1]), sizes: [...sizes.entries()] } };
+      const categoryEvidence = (requirementGroups || []).map((group: any) => {
+        const categorySuppliers = enriched.filter((supplier: any) => supplier.categories.includes(group.category));
+        const options = optionsByGroup.get(group.id) || [];
+        const withEvidence = categorySuppliers.filter((supplier: any) => supplier.documents.some((document: any) => options.some((option: any) => option.document_type === document.document_type)));
+        const verified = categorySuppliers.filter((supplier: any) => supplier.documents.some((document: any) => document.verification_status === 'VERIFIED' && options.some((option: any) => option.document_type === document.document_type)));
+        return { group_code: group.group_code, category: group.category, label: group.label, description: group.description, requirement_level: group.requirement_level, is_mandatory: group.is_mandatory, total: categorySuppliers.length, withEvidence: withEvidence.length, verified: verified.length, missing: Math.max(0, categorySuppliers.length - withEvidence.length), coverage: categorySuppliers.length ? Math.round((verified.length / categorySuppliers.length) * 1000) / 10 : 0, suppliers: categorySuppliers.map((supplier: any) => ({ id: supplier.id, company_name: supplier.company_name, country: supplier.country, submitted: supplier.documents.some((document: any) => options.some((option: any) => option.document_type === document.document_type)), verified: supplier.documents.some((document: any) => document.verification_status === 'VERIFIED' && options.some((option: any) => option.document_type === document.document_type)) })) };
+      }).filter((row: any) => row.total > 0);
+      const certificationEvidence = (requirementGroups || []).flatMap((group: any) => (optionsByGroup.get(group.id) || []).map((option: any) => {
+        const categorySuppliers = enriched.filter((supplier: any) => supplier.categories.includes(group.category));
+        const submitted = categorySuppliers.filter((supplier: any) => supplier.documents.some((document: any) => document.document_type === option.document_type));
+        const verified = submitted.filter((supplier: any) => supplier.documents.some((document: any) => document.document_type === option.document_type && document.verification_status === 'VERIFIED'));
+        return { document_type: option.document_type, label: option.label, category: group.category, categoryLabel: group.label, requirement_level: group.requirement_level, is_mandatory: group.is_mandatory, total: categorySuppliers.length, submitted: submitted.length, verified: verified.length, missing: Math.max(0, categorySuppliers.length - submitted.length), coverage: categorySuppliers.length ? Math.round((verified.length / categorySuppliers.length) * 1000) / 10 : 0, suppliers: submitted.map((supplier: any) => ({ id: supplier.id, company_name: supplier.company_name, country: supplier.country })) };
+      }));
+      const evidenceSuppliers = enriched.filter((supplier: any) => supplier.documents.some((document: any) => document.document_type && (document.verification_status === 'VERIFIED' || document.verification_status === 'PENDING'))).length;
+      payload = { suppliers: data || [], sustainability: { suppliers: enriched, total: enriched.length, local: enriched.filter((s: any) => s.country === 'Zimbabwe').length, womenOwned: enriched.filter((s: any) => s.women_owned).length, youthOwned: enriched.filter((s: any) => s.youth_owned).length, farmers: enriched.filter((s: any) => s.is_small_scale_farmer).length, directors: enriched.reduce((sum: number, s: any) => sum + s.director_count, 0), femaleDirectors: enriched.reduce((sum: number, s: any) => sum + s.female_directors, 0), youthDirectors: enriched.reduce((sum: number, s: any) => sum + s.youth_directors, 0), categories: [...categories.entries()].sort((a, b) => b[1] - a[1]), sizes: [...sizes.entries()], evidenceSuppliers, evidenceDocuments: (sustainabilityDocuments || []).length, verifiedEvidenceDocuments: (sustainabilityDocuments || []).filter((document: any) => document.verification_status === 'VERIFIED').length, categoryEvidence, certificationEvidence } };
     } else payload = { suppliers: data || [] };
   } else if (section === 'expiry') {
     const { data } = await db.from('documents')
@@ -143,6 +168,16 @@ export const actions = {
     const { data, error: jobError } = await service.rpc('run_document_compliance_job_baas');
     if (jobError) return fail(400, { message: jobError.message });
     return { success: true, message: `Compliance check completed. ${data?.suspended_suppliers || 0} supplier(s) suspended.` };
+  },
+  reactivateSupplier: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (!['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER'].includes(admin.role)) return fail(403, { message: 'You do not have permission to reactivate suppliers.' });
+    const form = await request.formData();
+    const supplierId = value(form, 'supplier_id');
+    if (!supplierId) return fail(400, { message: 'Supplier reference is missing.' });
+    const { error: rpcError } = await locals.supabase.rpc('unsuspend_supplier_baas', { p_supplier_id: supplierId });
+    if (rpcError) return fail(400, { message: rpcError.message });
+    return { success: true, message: 'Supplier reactivated successfully.' };
   },
   createAdmin: async ({ request, locals }) => {
     const { admin } = await requireAdmin(locals);

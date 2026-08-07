@@ -3,7 +3,7 @@
   import { invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount, tick } from 'svelte';
-  import { businessCategories, statusLabel } from '$lib/constants';
+  import { businessCategories, countries, statusLabel } from '$lib/constants';
   import PrivacyConsentModal from '$lib/components/PrivacyConsentModal.svelte';
   import { getSupabase } from '$lib/supabase';
   import type { DocumentRequirementGroup, DocumentRequirementOption } from '$lib/types';
@@ -24,12 +24,6 @@
   const db = getSupabase();
   const draftKey = $derived(`rtg-supplier-registration-draft-v3:${data.accountId || 'anonymous'}`);
   const stepLabels = ['Account', 'Business & Location', 'Details', 'Documents'];
-  const countries = (() => {
-    try {
-      const names = new Intl.DisplayNames(['en'], { type: 'region' });
-      return [...(Intl as any).supportedValuesOf('region').filter((code: string) => /^[A-Z]{2}$/.test(code)).map((code: string) => names.of(code) || code).sort((a: string, b: string) => a.localeCompare(b)), 'Other'];
-    } catch { return ['Zimbabwe', 'South Africa', 'Botswana', 'Zambia', 'Mozambique', 'Malawi', 'Namibia', 'Eswatini', 'Lesotho', 'Angola', 'China', 'United Arab Emirates']; }
-  })();
   const provincesByCountry: Record<string, string[]> = {
     Zimbabwe: ['Bulawayo', 'Harare', 'Manicaland', 'Mashonaland Central', 'Mashonaland East', 'Mashonaland West', 'Masvingo', 'Matabeleland North', 'Matabeleland South', 'Midlands'],
     'South Africa': ['Eastern Cape', 'Free State', 'Gauteng', 'KwaZulu-Natal', 'Limpopo', 'Mpumalanga', 'Northern Cape', 'North West', 'Western Cape'],
@@ -61,6 +55,8 @@
   let documentTypes = $state<Record<string, string>>({});
   let expiryDates = $state<Record<string, string>>({});
   let documentFiles = $state<Record<string, File | null>>({});
+  let otherDocumentNames = $state<Record<string, string>>({});
+  let hasExclusiveDealership = $state(false);
   let actionError = $state('');
   let password = $state('');
   let confirmPassword = $state('');
@@ -71,7 +67,8 @@
   const requirements = $derived((data.requirements || []) as DocumentRequirementGroup[]);
   const statutoryRequirements = $derived(requirements.filter((group) => group.scope === 'STATUTORY'));
   const categoryRequirements = $derived(requirements.filter((group) => group.scope === 'CATEGORY'));
-  const mandatoryRequirements = $derived(requirements.filter((group) => group.is_mandatory));
+  // Category certifications are preferred evidence and must never block submission.
+  const mandatoryRequirements = $derived(requirements.filter((group) => group.scope === 'STATUTORY' && group.is_mandatory));
   const completedRequired = $derived(mandatoryRequirements.filter((group) => group.is_satisfied).length);
   const allMandatoryComplete = $derived(mandatoryRequirements.length > 0 && completedRequired === mandatoryRequirements.length);
   const hasOtherCategory = $derived((data.categories || []).some((item) => item.category === 'OTHER'));
@@ -210,6 +207,26 @@
     const file = documentFiles[code];
     if (!file) return alert('Choose a file first.');
     await uploadFile(code, option, file, expiryDates[code] || '');
+  }
+  async function uploadCustomDocument(code: string) {
+    const file = documentFiles[code];
+    const label = (otherDocumentNames[code] || '').trim();
+    if (!label) return alert('Enter the certification or document name first.');
+    if (!file) return alert('Choose a file first.');
+    if (!data.supplier) return;
+    if (file.size > 5 * 1024 * 1024) return alert('Files must be 5 MB or smaller.');
+    const extension = file.name.toLowerCase().split('.').pop();
+    const contentType = file.type || (extension === 'pdf' ? 'application/pdf' : extension === 'png' ? 'image/png' : ['jpg', 'jpeg'].includes(extension || '') ? 'image/jpeg' : '');
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(contentType)) return alert('Only PDF, JPG, and PNG files are accepted.');
+    uploadingGroup = code;
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const path = `${data.supplier.id}/${code}/${crypto.randomUUID()}-${safeName}`;
+    const { error: storageError } = await db.storage.from('supplier-documents').upload(path, file, { contentType, upsert: false });
+    if (storageError) { uploadingGroup = ''; return alert(storageError.message); }
+    const { error } = await db.rpc('add_supplier_custom_document_baas', { p_document_type: code, p_document_label: label, p_s3_key: path, p_file_name: file.name, p_file_size: file.size, p_content_type: contentType });
+    if (error) { await db.storage.from('supplier-documents').remove([path]); alert(error.message); }
+    else { documentFiles[code] = null; otherDocumentNames[code] = ''; await invalidateAll(); }
+    uploadingGroup = '';
   }
   async function uploadFile(code: string, option: DocumentRequirementOption, file: File, expiryDate: string) {
     if (!data.supplier) return;
@@ -352,13 +369,11 @@
 
           <div class="document-section"><div><h3>Statutory Documents</h3><p class="small muted">Required according to your country and supplier type.</p></div>{#each statutoryRequirements as group}<article class:satisfied={group.is_satisfied} class="document-card"><div class="document-title"><span class="doc-icon"><FileText size={19}/></span><div><strong>{group.label}</strong><small>{group.description || (group.is_mandatory ? 'Required' : 'Optional')}</small></div><span class:required={group.is_mandatory} class="requirement-badge">{group.is_satisfied ? 'Uploaded' : group.is_mandatory ? 'Required' : 'Optional'}</span></div>{#if !group.is_satisfied}<div class="upload-row">{#if group.options.length > 1}<div class="field"><span class="field-label">Accepted document</span><select aria-label={`${group.label} accepted document`} value={documentTypes[group.group_code] || ''} onchange={(event) => chooseDocumentType(group.group_code, event.currentTarget.value)}><option value="">Select one</option>{#each group.options as option}<option value={option.document_type}>{option.label}</option>{/each}</select></div>{/if}<div class="field"><span class="field-label">File</span><input aria-label={`${group.label} file`} type="file" accept=".pdf,.jpg,.jpeg,.png" onchange={(event) => chooseFile(group.group_code, event)}/></div>{#if selectedOption(group)?.requires_expiry}<div class="field"><span class="field-label">Expiry date *</span><input aria-label={`${group.label} expiry date`} type="date" value={expiryDates[group.group_code] || ''} onchange={(event) => chooseExpiry(group.group_code, event.currentTarget.value)}/></div>{/if}<button class="btn sm" type="button" disabled={uploadingGroup === group.group_code} onclick={() => uploadRequirement(group)}><Upload size={15}/>{uploadingGroup === group.group_code ? 'Uploading…' : 'Upload'}</button></div>{/if}</article>{/each}</div>
 
-          {#if categoryRequirements.length}<div class="document-section"><div><h3>Category-Specific Documents</h3><p class="small muted">Requirements from every selected business category. Where alternatives are shown, upload at least one accepted option.</p></div>{#each categoryRequirements as group}<article class:satisfied={group.is_satisfied} class="document-card"><div class="document-title"><span class="doc-icon"><FileText size={19}/></span><div><strong>{group.label}</strong><small>{group.description || statusLabel(group.category)}</small></div><span class:required={group.is_mandatory} class="requirement-badge">{group.is_satisfied ? 'Uploaded' : group.is_mandatory ? 'Required' : 'Preferred'}</span></div>{#if !group.is_satisfied}<div class="upload-row"><div class="field"><span class="field-label">Accepted document</span><select aria-label={`${group.label} accepted document`} value={documentTypes[group.group_code] || ''} onchange={(event) => chooseDocumentType(group.group_code, event.currentTarget.value)}><option value="">Select one</option>{#each group.options as option}<option value={option.document_type}>{option.label}</option>{/each}</select></div><div class="field"><span class="field-label">File</span><input aria-label={`${group.label} file`} type="file" accept=".pdf,.jpg,.jpeg,.png" onchange={(event) => chooseFile(group.group_code, event)}/></div>{#if selectedOption(group)?.requires_expiry}<div class="field"><span class="field-label">Expiry date *</span><input aria-label={`${group.label} expiry date`} type="date" value={expiryDates[group.group_code] || ''} onchange={(event) => chooseExpiry(group.group_code, event.currentTarget.value)}/></div>{/if}<button class="btn sm" type="button" disabled={uploadingGroup === group.group_code} onclick={() => uploadRequirement(group)}><Upload size={15}/>{uploadingGroup === group.group_code ? 'Uploading…' : 'Upload'}</button></div>{/if}</article>{/each}</div>{/if}
+          {#if categoryRequirements.length}<div class="document-section"><div><h3>Preferred Category Certifications</h3><p class="muted">These category-specific documents are optional, but supplying them increases your chances of approval and helps RTG complete its due-diligence review.</p></div>{#each categoryRequirements as group}<article class:satisfied={group.is_satisfied} class="document-card"><div class="document-title"><span class="doc-icon"><FileText size={19}/></span><div><strong>{group.label}</strong><small>{group.description || statusLabel(group.category)}</small></div><span class="requirement-badge">{group.is_satisfied ? 'Uploaded' : 'Preferred'}</span></div>{#if !group.is_satisfied}<div class="upload-row"><div class="field"><span class="field-label">Accepted document</span><select aria-label={`${group.label} accepted document`} value={documentTypes[group.group_code] || ''} onchange={(event) => chooseDocumentType(group.group_code, event.currentTarget.value)}><option value="">Select one</option>{#each group.options as option}<option value={option.document_type}>{option.label}</option>{/each}</select></div><div class="field"><span class="field-label">File</span><input aria-label={`${group.label} file`} type="file" accept=".pdf,.jpg,.jpeg,.png" onchange={(event) => chooseFile(group.group_code, event)}/></div>{#if selectedOption(group)?.requires_expiry}<div class="field"><span class="field-label">Expiry date</span><input aria-label={`${group.label} expiry date`} type="date" value={expiryDates[group.group_code] || ''} onchange={(event) => chooseExpiry(group.group_code, event.currentTarget.value)}/></div>{/if}<button class="btn sm" type="button" disabled={uploadingGroup === group.group_code} onclick={() => uploadRequirement(group)}><Upload size={15}/>{uploadingGroup === group.group_code ? 'Uploading…' : 'Upload'}</button></div>{/if}</article>{/each}</div>{/if}
 
-          <div class="document-section"><div><h3>Additional Optional Documents</h3><p class="small muted">Optional evidence that can strengthen your application.</p></div><article class="document-card"><div class="document-title"><span class="doc-icon"><FileText size={19}/></span><div><strong>Dealership Certificate</strong><small>For exclusive dealership rights for a brand or product.</small></div><span class="requirement-badge">Optional</span></div><div class="upload-row"><div class="field"><span class="field-label">File</span><input aria-label="Dealership Certificate file" type="file" accept=".pdf,.jpg,.jpeg,.png" onchange={(event) => chooseFile('OPTIONAL_DEALERSHIP', event)}/></div><button class="btn secondary sm" type="button" disabled={uploadingGroup === 'OPTIONAL_DEALERSHIP'} onclick={() => uploadOptional('OPTIONAL_DEALERSHIP', { document_type: 'DEALERSHIP_CERTIFICATE', label: 'Dealership Certificate', requires_expiry: false })}><Upload size={15}/> Upload</button></div></article></div>
+          <div class="document-section"><div><h3>Additional Optional Documents</h3><p class="small muted">Optional evidence that can strengthen your application.</p></div><article class="document-card"><label class="check"><input type="checkbox" bind:checked={hasExclusiveDealership}/> We have an exclusive dealership arrangement.</label>{#if hasExclusiveDealership}<div class="upload-row"><div class="field"><span class="field-label">Exclusive dealership licence</span><input aria-label="Exclusive dealership licence file" type="file" accept=".pdf,.jpg,.jpeg,.png" onchange={(event) => chooseFile('OPTIONAL_DEALERSHIP', event)}/></div><button class="btn secondary sm" type="button" disabled={uploadingGroup === 'OPTIONAL_DEALERSHIP'} onclick={() => uploadOptional('OPTIONAL_DEALERSHIP', { document_type: 'DEALERSHIP_CERTIFICATE', label: 'Exclusive dealership licence', requires_expiry: false })}><Upload size={15}/> Upload licence</button></div>{/if}</article></div>
 
-          {#if hasOtherCategory}
-            <div class="document-section"><div><h3>Additional Supporting Documents (Other Category)</h3><p class="small muted">Upload up to five relevant licences, certifications, or other documents that support the category you described.</p></div>{#each [1, 2, 3, 4, 5] as slot}<article class="document-card"><div class="document-title"><span class="doc-icon"><FileText size={19}/></span><div><strong>Additional Supporting Document {slot}</strong><small>Optional supporting evidence</small></div><span class="requirement-badge">Optional</span></div><div class="upload-row"><div class="field"><span class="field-label">File</span><input aria-label={`Additional Supporting Document ${slot} file`} type="file" accept=".pdf,.jpg,.jpeg,.png" onchange={(event) => chooseFile(`OTHER_${slot}`, event)}/></div><button class="btn secondary sm" type="button" disabled={uploadingGroup === `OTHER_${slot}`} onclick={() => uploadOptional(`OTHER_${slot}`, { document_type: `ADDITIONAL_SUPPORTING_DOCUMENT_${slot}`, label: `Additional Supporting Document ${slot}`, requires_expiry: false })}><Upload size={15}/> Upload</button></div></article>{/each}</div>
-          {/if}
+          <div class="document-section"><div><h3>Other Certifications or Supporting Documents</h3><p class="small muted">Add certifications or licences that are not listed above. These are optional but may strengthen your application.</p></div>{#each [1, 2, 3, 4, 5] as slot}<article class="document-card"><div class="document-title"><span class="doc-icon"><FileText size={19}/></span><div><strong>Other document {slot}</strong><small>Enter the document name, then upload the evidence.</small></div><span class="requirement-badge">Optional</span></div><div class="upload-row"><div class="field"><label for={`other_document_name_${slot}`}>Certification or document name</label><input id={`other_document_name_${slot}`} bind:value={otherDocumentNames[`ADDITIONAL_SUPPORTING_DOCUMENT_${slot}`]} placeholder="e.g. ISO 14001 certificate"/></div><div class="field"><span class="field-label">File</span><input aria-label={`Other document ${slot} file`} type="file" accept=".pdf,.jpg,.jpeg,.png" onchange={(event) => chooseFile(`ADDITIONAL_SUPPORTING_DOCUMENT_${slot}`, event)}/></div><button class="btn secondary sm" type="button" disabled={uploadingGroup === `ADDITIONAL_SUPPORTING_DOCUMENT_${slot}`} onclick={() => uploadCustomDocument(`ADDITIONAL_SUPPORTING_DOCUMENT_${slot}`)}><Upload size={15}/> Upload</button></div></article>{/each}</div>
 
           <div class="form-actions end"><button class="btn ghost" type="button" onclick={saveApplication}>Save Application</button><a class="btn secondary" href="/vendor/documents">Save and finish later</a><form method="POST" action="?/submitApplication" use:enhance><button class="btn success" disabled={!allMandatoryComplete}><Check size={17}/> Submit Application</button></form></div>
           {#if !allMandatoryComplete}<div class="alert info"><LockKeyhole size={17}/> Submission unlocks after every mandatory statutory and category requirement is complete.</div>{/if}

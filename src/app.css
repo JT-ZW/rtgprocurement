@@ -1,7 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap');
-
 :root {
-  font-family: 'DM Sans', system-ui, sans-serif;
+  /* RTG brand typography: keep one coherent family across every surface. */
+  font-family: 'Century Gothic', CenturyGothic, AppleGothic, sans-serif;
   color: #2a2521;
   background: #f8f6f1;
   font-synthesis: none;
@@ -22,7 +21,7 @@ body { margin: 0; min-width: 320px; }
 button, input, select, textarea { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
 a { color: inherit; text-decoration: none; }
-h1, h2, h3 { font-family: 'Manrope', system-ui, sans-serif; margin: 0; letter-spacing: -.025em; }
+h1, h2, h3 { font-family: inherit; margin: 0; letter-spacing: -.025em; }
 p { line-height: 1.65; }
 
 .container { width: min(1180px, calc(100% - 40px)); margin: 0 auto; }
@@ -45,7 +44,7 @@ p { line-height: 1.65; }
 .card-title { font-size: 1rem; color: var(--navy); margin-bottom: 4px; }
 .stat { padding: 20px; position: relative; overflow: hidden; }
 .stat::after { content: ''; position: absolute; width: 90px; height: 90px; border-radius: 50%; background: #e8f4f9; right: -28px; top: -35px; }
-.stat strong { display: block; font: 800 2rem/1 'Manrope'; color: var(--navy); margin: 8px 0 6px; }
+.stat strong { display: block; font: 800 2rem/1 'Century Gothic', CenturyGothic, AppleGothic, sans-serif; color: var(--navy); margin: 8px 0 6px; }
 .stat span, .stat small { display: block; }
 .stat span { margin-top: 8px; color: var(--muted); font-size: .82rem; line-height: 1.35; }
 .stat small { margin-top: 5px; color: var(--muted); font-size: .71rem; line-height: 1.4; }
@@ -93,7 +92,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .auth-art::before, .auth-art::after { content: ''; position: absolute; border: 1px solid rgba(255,255,255,.15); border-radius: 50%; }
 .auth-art::before { width: 420px; height: 420px; right: -180px; top: -130px; }
 .auth-art::after { width: 260px; height: 260px; left: -120px; bottom: -100px; }
-.brand { display: inline-flex; gap: 12px; align-items: center; font: 800 1rem 'Manrope'; position: relative; z-index: 1; }
+.brand { display: inline-flex; gap: 12px; align-items: center; font: 800 1rem 'Century Gothic', CenturyGothic, AppleGothic, sans-serif; position: relative; z-index: 1; }
 .brand-logo { width: 54px; height: 42px; object-fit: contain; border-radius: 6px; }
 .brand-mark { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; color: var(--navy); background: var(--gold); font-weight: 900; }
 .auth-art h1 { max-width: 570px; font-size: clamp(2rem, 4.3vw, 4rem); line-height: 1.05; position: relative; z-index: 1; }
@@ -106,7 +105,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .sidebar { background: var(--navy); color: white; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: 22px 14px; overflow-y: auto; }
 .side-brand { padding: 0 8px 24px; border-bottom: 1px solid rgba(255,255,255,.1); }
 .side-nav { display: grid; gap: 4px; padding: 20px 0; }
-.nav-group { border: 0; background: transparent; color: #f1f7fb; padding: 11px 12px 7px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; font: 800 .73rem 'DM Sans'; letter-spacing: .07em; text-transform: uppercase; }
+.nav-group { border: 0; background: transparent; color: #f1f7fb; padding: 11px 12px 7px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; font: 800 .73rem 'Century Gothic', CenturyGothic, AppleGothic, sans-serif; letter-spacing: .07em; text-transform: uppercase; }
 .nav-group span { display: inline-flex; align-items: center; gap: 9px; }
 .side-nav a { color: #bdd0e0; padding: 10px 12px; border-radius: 8px; font-size: .88rem; font-weight: 600; display: flex; align-items: center; gap: 11px; }
 .side-nav a.sub-link { margin-left: 8px; padding-left: 16px; }
