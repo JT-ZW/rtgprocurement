@@ -9,7 +9,7 @@ This folder is the SvelteKit replacement for the Next.js and FastAPI application
 - Supabase Postgres with Row Level Security
 - Supabase Storage for private supplier files
 - Supabase database functions for audited privileged workflows
-- Optional Supabase Edge Function for in-app and Postmark email notifications
+- Optional Supabase Edge Functions for in-app and MailerSend email notifications
 
 ## Local setup
 
@@ -46,7 +46,7 @@ history; it intentionally does not delete `admin_users` rows referenced by
 3. Run `node scripts/link-existing-users.mjs` for a dry run.
 4. Run `node scripts/link-existing-users.mjs --apply` when ready to invite and link existing users.
 5. Copy S3 documents into the private `supplier-documents` bucket and retain/update each document's `s3_key`.
-6. Deploy the `notify` Edge Function and configure `NOTIFICATION_WEBHOOK_SECRET` plus the Postmark secrets if email delivery is required. Call it only from a trusted Supabase Database Webhook with the matching `x-webhook-secret` header.
+6. Deploy the `notify` Edge Function and configure `NOTIFICATION_WEBHOOK_SECRET`, `MAILERSEND_API_KEY`, `MAILERSEND_FROM_EMAIL`, and `MAILERSEND_FROM_NAME` if email delivery is required. Call it only from a trusted Supabase Database Webhook with the matching `x-webhook-secret` header. The `mailer_two` function uses the same MailerSend API contract for direct transactional sends.
 7. Validate vendor and administrator acceptance scenarios in `ACCEPTANCE_TESTS.md`.
 8. Point production traffic to SvelteKit, then retire FastAPI after an agreed rollback window.
 

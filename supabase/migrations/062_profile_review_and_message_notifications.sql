@@ -66,7 +66,7 @@ BEGIN
     )
     SELECT a.id,'admin','new_message','New supplier message',
       COALESCE(v_company,'A supplier') || ': ' || left(NEW.message_text,180),
-      '/admin/messages','message_thread',NEW.thread_id,FALSE
+      '/admin/messages','message_thread',NEW.thread_id,TRUE
     FROM public.admin_users a WHERE a.is_active = TRUE;
   ELSE
     INSERT INTO public.notifications (
@@ -90,4 +90,3 @@ REVOKE ALL ON FUNCTION public.review_profile_change_baas(UUID,TEXT,TEXT) FROM PU
 GRANT EXECUTE ON FUNCTION public.review_profile_change_baas(UUID,TEXT,TEXT) TO authenticated;
 
 COMMIT;
-

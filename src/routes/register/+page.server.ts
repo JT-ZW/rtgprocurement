@@ -31,11 +31,14 @@ function indexedRows(form: FormData, prefix: string, fields: string[], maximum: 
 
 export const load = async ({ locals, url }) => {
   const { user } = await locals.safeGetSession();
-  if (!user) return { hasAccount: false, accountId: null, accountEmail: null, supplier: null, requirements: [], documents: [], categories: [] };
+  if (!user) return { hasAccount: false, accountId: null, accountEmail: null, supplier: null, requirements: [], documents: [], categories: [], draft: null };
 
   const { data: supplier } = await locals.supabase
     .from('suppliers').select('*').eq('auth_user_id', user.id).maybeSingle();
-  if (!supplier) return { hasAccount: true, accountId: user.id, accountEmail: user.email ?? null, supplier: null, requirements: [], documents: [], categories: [] };
+  if (!supplier) {
+    const { data: draft } = await locals.supabase.from('supplier_registration_drafts').select('payload,step,updated_at').eq('auth_user_id', user.id).maybeSingle();
+    return { hasAccount: true, accountId: user.id, accountEmail: user.email ?? null, supplier: null, requirements: [], documents: [], categories: [], draft };
+  }
 
   const [{ data: requirements }, { data: documents }, { data: categories }] = await Promise.all([
     locals.supabase.rpc('get_supplier_document_requirements_baas', { p_supplier_id: supplier.id }),
@@ -49,7 +52,7 @@ export const load = async ({ locals, url }) => {
     supplier,
     requirements: requirements || [],
     documents: documents || [],
-    categories: categories || []
+    categories: categories || [], draft: null
   };
 };
 
@@ -98,6 +101,24 @@ export const actions = {
     }
     if (!created.session) return { success: true, verificationPending: true, message: 'Check your email and follow the secure verification link. After verification, sign in to continue your registration.', stage: 'account' };
     throw redirect(303, '/register?step=2');
+  },
+
+  saveDraft: async ({ request, locals }) => {
+    const form = await request.formData();
+    const { user } = await locals.safeGetSession();
+    if (!user) return fail(401, { message: 'Sign in to save your application.', stage: 'account' });
+    const payload: Record<string, string | string[]> = {};
+    for (const [key, value] of form.entries()) {
+      if (typeof value !== 'string' || key === 'password' || key === 'confirm_password') continue;
+      const current = payload[key];
+      payload[key] = current === undefined ? value : Array.isArray(current) ? [...current, value] : [current, value];
+    }
+    const step = Math.min(4, Math.max(1, Number(form.get('draft_step') || 2)));
+    const { url, serviceRoleKey } = getServiceSupabaseConfig();
+    const admin = createClient(url, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
+    const { error } = await admin.from('supplier_registration_drafts').upsert({ auth_user_id: user.id, payload, step, updated_at: new Date().toISOString() }, { onConflict: 'auth_user_id' });
+    if (error) return fail(400, { message: 'We could not save your online draft. Please try again.', stage: 'details' });
+    return { success: true, message: 'Application saved securely to your account.', stage: 'details' };
   },
 
   saveRegistration: async ({ request, locals }) => {
@@ -225,6 +246,7 @@ export const actions = {
       await admin.from('suppliers').delete().eq('id', supplier.id);
       return fail(400, { message: registrationError(`Could not save the supporting details: ${relatedError.message}`), stage: 'details' });
     }
+    await admin.from('supplier_registration_drafts').delete().eq('auth_user_id', user.id);
     throw redirect(303, '/register?step=4');
   },
 

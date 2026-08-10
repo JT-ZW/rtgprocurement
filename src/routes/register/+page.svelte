@@ -5,6 +5,7 @@
   import { onMount, tick } from 'svelte';
   import { businessCategories, countries, statusLabel } from '$lib/constants';
   import PrivacyConsentModal from '$lib/components/PrivacyConsentModal.svelte';
+  import UploadDropzone from '$lib/components/UploadDropzone.svelte';
   import { getSupabase } from '$lib/supabase';
   import type { DocumentRequirementGroup, DocumentRequirementOption } from '$lib/types';
   import { ArrowLeft, ArrowRight, Check, CheckCircle2, Eye, EyeOff, FileText, LockKeyhole, Plus, Trash2, Upload, X } from '@lucide/svelte';
@@ -18,6 +19,7 @@
   type PageData = {
     hasAccount: boolean; accountId?: string | null; accountEmail?: string | null; supplier?: any;
     requirements?: DocumentRequirementGroup[]; documents?: any[]; categories?: { category: string }[];
+    draft?: { payload?: Record<string, string | string[]>; step?: number; updated_at?: string } | null;
   };
 
   let { form, data }: { form?: { message?: string; stage?: string; success?: boolean; verificationPending?: boolean }; data: PageData } = $props();
@@ -57,6 +59,10 @@
   let documentFiles = $state<Record<string, File | null>>({});
   let otherDocumentNames = $state<Record<string, string>>({});
   let hasExclusiveDealership = $state(false);
+  let quickUploadCode = $state('');
+  let quickUploadType = $state('');
+  let quickUploadFile = $state<File | null>(null);
+  let quickExpiry = $state('');
   let actionError = $state('');
   let password = $state('');
   let confirmPassword = $state('');
@@ -124,8 +130,21 @@
   let saveNotice = $state('');
   function saveApplication() {
     saveDraft();
-    saveNotice = 'Application progress saved on this device.';
-    window.setTimeout(() => saveNotice = '', 3500);
+    if (!formElement || !data.hasAccount || data.supplier) {
+      saveNotice = 'Application progress saved on this device.';
+      window.setTimeout(() => saveNotice = '', 3500);
+      return;
+    }
+    const body = new FormData(formElement);
+    body.set('draft_step', String(step));
+    fetch('?/saveDraft', { method: 'POST', body })
+      .then(async (response) => {
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result?.data?.message || 'We could not save your online draft.');
+        saveNotice = 'Application saved securely to your account.';
+      })
+      .catch((error) => { saveNotice = error instanceof Error ? error.message : 'We could not save your online draft.'; })
+      .finally(() => window.setTimeout(() => saveNotice = '', 5000));
   }
   function clearRegistrationDrafts() {
     for (let index = localStorage.length - 1; index >= 0; index -= 1) {
@@ -143,20 +162,43 @@
   }
   async function restoreDraft() {
     const raw = localStorage.getItem(draftKey);
-    if (!data.hasAccount || data.supplier || !raw || !formElement) return;
+    if (!data.hasAccount || data.supplier || !formElement) return;
     try {
-      const draft = JSON.parse(raw);
-      selected = Array.isArray(draft.selected) ? draft.selected.slice(0, 6) : [];
-      country = typeof draft.country === 'string' ? draft.country : '';
-      isFarmer = country === 'Zimbabwe' && Boolean(draft.isFarmer);
-      directors = Array.isArray(draft.directors) && draft.directors.length ? draft.directors.slice(0, 3) : directors;
-      references = Array.isArray(draft.references) && draft.references.length ? draft.references.slice(0, 5) : references;
+      const localDraft = raw ? JSON.parse(raw) : null;
+      const remoteDraft = data.draft;
+      const draft = remoteDraft && (!localDraft || new Date(remoteDraft.updated_at || 0) >= new Date(localDraft.savedAt || 0)) ? { ...remoteDraft, values: remoteDraft.payload, savedAt: remoteDraft.updated_at } : localDraft;
+      if (!draft) return;
+      const values = (draft.values || {}) as Record<string, string | string[]>;
+      const value = (name: string) => Array.isArray(values[name]) ? String(values[name][0] || '') : String(values[name] || '');
+      const categoryValues = values.categories;
+      selected = Array.isArray(draft.selected) ? draft.selected.slice(0, 6) : Array.isArray(categoryValues) ? categoryValues.slice(0, 6) : categoryValues ? [categoryValues] : [];
+      country = typeof draft.country === 'string' ? draft.country : value('country');
+      isFarmer = country === 'Zimbabwe' && (draft.isFarmer !== undefined ? Boolean(draft.isFarmer) : value('is_farmer') === 'yes');
+      if (Array.isArray(draft.directors) && draft.directors.length) directors = draft.directors.slice(0, 3);
+      else {
+        const restoredDirectors: Director[] = [];
+        for (let index = 0; index < 3; index += 1) {
+          const row = { full_name: value(`directors[${index}].full_name`), gender: value(`directors[${index}].gender`), date_of_birth: value(`directors[${index}].date_of_birth`) };
+          if (Object.values(row).some(Boolean)) restoredDirectors.push(row);
+        }
+        if (restoredDirectors.length) directors = restoredDirectors;
+      }
+      if (Array.isArray(draft.references) && draft.references.length) references = draft.references.slice(0, 5);
+      else {
+        const restoredReferences: Reference[] = [];
+        for (let index = 0; index < 5; index += 1) {
+          const prefix = `references[${index}].`;
+          const row = { company_name: value(`${prefix}company_name`), contact_person_name: value(`${prefix}contact_person_name`), email: value(`${prefix}email`), phone: value(`${prefix}phone`), relationship: value(`${prefix}relationship`), service_product: value(`${prefix}service_product`), contract_start_date: value(`${prefix}contract_start_date`), contract_end_date: value(`${prefix}contract_end_date`), annual_spend: value(`${prefix}annual_spend`), permission_granted: value(`${prefix}permission_granted`) === 'yes' };
+          if (Object.values(row).some(Boolean)) restoredReferences.push(row);
+        }
+        if (restoredReferences.length) references = restoredReferences;
+      }
       const requestedStep = Number(page.url.searchParams.get('step'));
       step = requestedStep >= 2 && requestedStep <= 4 ? requestedStep : Math.min(3, Math.max(2, Number(draft.step) || 2));
       await tick();
-      for (const [name, value] of Object.entries(draft.values || {})) {
+      for (const [name, fieldValue] of Object.entries(values)) {
         const control = formElement?.elements.namedItem(name);
-        if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement) control.value = String(value);
+        if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement) control.value = Array.isArray(fieldValue) ? String(fieldValue[0] || '') : String(fieldValue);
       }
     } catch { localStorage.removeItem(draftKey); }
   }
@@ -196,6 +238,28 @@
   }
   function chooseDocumentType(code: string, value: string) { documentTypes[code] = value; }
   function chooseFile(code: string, event: Event) { documentFiles[code] = (event.currentTarget as HTMLInputElement).files?.[0] || null; }
+  function setFile(code: string, file: File) { documentFiles[code] = file; }
+  const quickUploadGroup = $derived(requirements.find((group) => group.group_code === quickUploadCode));
+  const quickUploadOption = $derived(quickUploadGroup?.options.find((option) => option.document_type === quickUploadType) || (quickUploadGroup?.options.length === 1 ? quickUploadGroup.options[0] : undefined));
+  function chooseQuickGroup(code: string) {
+    quickUploadCode = code;
+    const group = requirements.find((item) => item.group_code === code);
+    quickUploadType = group?.options.length === 1 ? group.options[0].document_type : '';
+    quickUploadFile = null;
+    quickExpiry = '';
+  }
+  function setQuickFile(file: File) {
+    quickUploadFile = file;
+    // For documents without an expiry date, dropping/selecting the file is the
+    // complete action. Expiry-controlled documents wait for the date first.
+    if (quickUploadOption && !quickUploadOption.requires_expiry) void uploadQuickDocument();
+  }
+  async function uploadQuickDocument() {
+    if (!quickUploadGroup || !quickUploadOption || !quickUploadFile) return alert('Choose a document type and file first.');
+    await uploadFile(quickUploadCode, quickUploadOption, quickUploadFile, quickExpiry);
+    quickUploadFile = null;
+    quickExpiry = '';
+  }
   function chooseExpiry(code: string, value: string) { expiryDates[code] = value; }
   async function uploadRequirement(group: DocumentRequirementGroup) {
     const option = selectedOption(group);
@@ -364,6 +428,16 @@
           {#if !data.supplier}
             <div class="completion-layout"><aside class="missing-panel"><div class="missing-panel-head"><LockKeyhole size={18}/><div><h2>Finish your application</h2><p class="muted">You can move around freely. Complete the items below before uploads and final submission are unlocked.</p></div></div>{#if missingFields.length}<ul>{#each missingFields as missing}<li><button type="button" onclick={() => { step = missing === 'Country' ? 2 : 3; window.scrollTo({ top: 0, behavior: 'smooth' }); }}>{missing}<ArrowRight size={14}/></button></li>{/each}</ul>{:else}<div class="alert success"><CheckCircle2 size={17}/> Your draft is ready to be saved.</div>{/if}<button class="btn secondary" type="button" onclick={() => { step = 3; window.scrollTo({ top: 0, behavior: 'smooth' }); }}><ArrowLeft size={17}/> Back to details</button></aside><div class="empty-documents"><FileText size={34}/><h2>Documents unlock after details are saved</h2><p class="muted">Save the completed details section to create your supplier record and enable secure document uploads.</p><button class="btn" type="button" onclick={() => { step = 3; window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Return to details <ArrowRight size={17}/></button></div></div>
           {:else}
+          <section class="quick-upload card card-pad">
+            <div><h3>Quick upload</h3><p class="small muted">Choose a document, then drag and drop the file here. Upload starts in one step—no separate file-picker upload flow.</p></div>
+            <div class="quick-upload-fields">
+              <div class="field"><label for="quick_upload_group">Document type</label><select id="quick_upload_group" value={quickUploadCode} onchange={(event) => chooseQuickGroup(event.currentTarget.value)}><option value="">Select a document</option>{#each requirements as group}<option value={group.group_code}>{group.label}</option>{/each}</select></div>
+              {#if quickUploadGroup && quickUploadGroup.options.length > 1}<div class="field"><label for="quick_upload_option">Accepted document</label><select id="quick_upload_option" bind:value={quickUploadType}><option value="">Select one</option>{#each quickUploadGroup.options as option}<option value={option.document_type}>{option.label}</option>{/each}</select></div>{/if}
+              {#if quickUploadOption?.requires_expiry}<div class="field"><label for="quick_upload_expiry">Expiry date *</label><input id="quick_upload_expiry" type="date" bind:value={quickExpiry}/></div>{/if}
+            </div>
+            <UploadDropzone label="Drop your document here" hint="PDF, JPG or PNG · maximum 5 MB" fileName={quickUploadFile?.name || ''} busy={uploadingGroup === quickUploadCode} onfile={setQuickFile}/>
+            {#if quickUploadOption?.requires_expiry || !quickUploadFile}<div class="quick-upload-actions"><button class="btn" type="button" disabled={!quickUploadGroup || !quickUploadOption || !quickUploadFile || Boolean(uploadingGroup)} onclick={uploadQuickDocument}><Upload size={15}/>{uploadingGroup === quickUploadCode ? 'Uploading…' : 'Upload document'}</button></div>{/if}
+          </section>
           <div><h2>Required Documents</h2><p class="muted">Upload all mandatory documents for your supplier type (<strong>{supplierTypeLabel}</strong>) and one accepted document from every mandatory category group. PDF, JPG, or PNG; maximum 5 MB per file.</p></div>
           {#if mandatoryRequirements.length}<div class="document-progress"><div><span style={`width:${Math.round(completedRequired / mandatoryRequirements.length * 100)}%`}></span></div><strong>{completedRequired} / {mandatoryRequirements.length} required groups complete</strong></div>{/if}
 
@@ -447,6 +521,9 @@
   .document-progress span { display: block; height: 100%; background: var(--success); transition: width .25s; }
   .document-progress strong { white-space: nowrap; font-size: .84rem; }
   .document-section { display: grid; gap: 11px; padding-top: 6px; }
+  .quick-upload{display:grid;gap:16px;border:1px solid var(--line);background:linear-gradient(180deg,#fff,#fbfaf8)}
+  .quick-upload-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .quick-upload-actions{display:flex;justify-content:flex-end}
   .document-card { padding: 15px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
   .document-card.satisfied { border-color: #a9dbc6; background: #f5fff9; }
   .document-title { display: flex; align-items: center; gap: 11px; }
@@ -469,5 +546,5 @@
   @media (max-width: 1100px) { .category-grid { grid-template-columns: repeat(3, 1fr); } }
   @media (max-width: 950px) { .category-grid { grid-template-columns: repeat(2, 1fr); } .upload-row { grid-template-columns: 1fr 1fr; } }
   @media (max-width: 900px) { .account-layout{display:block;padding:20px 13px 40px}.account-layout .account-branding{min-height:270px;border-radius:16px 16px 0 0;padding:28px 24px}.account-brand-copy{max-width:520px}.account-brand-copy h2{font-size:2rem}.account-branding>small{display:none}.account-layout .registration-card{min-height:0;border-radius:0 0 16px 16px}.account-layout .form-body[action*="createAccount"]{padding:34px 28px} }
-  @media (max-width: 680px) { .registration-shell { width: min(100% - 20px, 1180px); } .form-head, .form-body { padding: 20px 17px; } .account-layout .form-body[action*="createAccount"]{padding:28px 20px}.form-head { align-items: flex-start; } .category-grid, .upload-row, .completion-layout { grid-template-columns: 1fr; } .document-title { align-items: flex-start; flex-wrap: wrap; } .form-actions { flex-wrap: wrap; } .form-actions .btn { flex: 1; } .document-progress { align-items: flex-start; flex-direction: column; width: 100%; } .document-progress > div { width: 100%; flex: 0 0 8px; } }
+  @media (max-width: 680px) { .registration-shell { width: min(100% - 20px, 1180px); } .form-head, .form-body { padding: 20px 17px; } .account-layout .form-body[action*="createAccount"]{padding:28px 20px}.form-head { align-items: flex-start; } .category-grid, .upload-row, .completion-layout, .quick-upload-fields { grid-template-columns: 1fr; } .document-title { align-items: flex-start; flex-wrap: wrap; } .form-actions { flex-wrap: wrap; } .form-actions .btn { flex: 1; } .document-progress { align-items: flex-start; flex-direction: column; width: 100%; } .document-progress > div { width: 100%; flex: 0 0 8px; } }
 </style>

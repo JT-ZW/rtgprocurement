@@ -107,7 +107,7 @@ BEGIN
     )
     SELECT a.id,'admin','profile_update_requested','Supplier profile change request',
       v_supplier.company_name || ' requested changes to controlled profile fields',
-      '/admin/profile-changes','profile_change_request',v_request_id,FALSE
+      '/admin/profile-changes','profile_change_request',v_request_id,TRUE
     FROM public.admin_users a WHERE a.is_active = TRUE;
   END IF;
 
@@ -123,4 +123,3 @@ REVOKE ALL ON FUNCTION public.update_supplier_profile_baas(JSONB) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.update_supplier_profile_baas(JSONB) TO authenticated;
 
 COMMIT;
-

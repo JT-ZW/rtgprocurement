@@ -25,7 +25,8 @@ const expected = [
   '069_compliance_job.sql',
   '073_price_benchmarking.sql',
   '074_price_benchmark_workflows.sql',
-  '075_price_benchmark_public_access_hardening.sql'
+  '075_price_benchmark_public_access_hardening.sql',
+  '076_internal_function_execute_hardening.sql'
 ];
 
 const failures = [];
@@ -118,6 +119,11 @@ requireSql('075_price_benchmark_public_access_hardening.sql', [
   'REVOKE ALL PRIVILEGES ON public.price_benchmark_observations FROM anon, public',
   'price_benchmark_items_admin_select',
   'price_benchmark_observations_admin_select'
+]);
+requireSql('076_internal_function_execute_hardening.sql', [
+  'REVOKE EXECUTE ON FUNCTION public.current_admin_role() FROM PUBLIC, anon, authenticated',
+  'REVOKE EXECUTE ON FUNCTION public.has_admin_role(TEXT[]) FROM PUBLIC, anon, authenticated',
+  'REVOKE EXECUTE ON FUNCTION public.supplier_requirements_complete_baas(UUID) FROM PUBLIC, anon, authenticated'
 ]);
 
 if (failures.length > 0) {

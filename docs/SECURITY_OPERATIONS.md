@@ -2,7 +2,7 @@
 
 ## MailerSend
 
-Set `MAILERSEND_API_TOKEN`, `MAILERSEND_FROM_EMAIL`, and `MAILERSEND_FROM_NAME` only in the server environment. The application never exposes the token to the browser. Supabase Auth continues to own verification and password-reset links; MailerSend is used for application-status communications such as submission receipts.
+Set `MAILERSEND_API_TOKEN`, `MAILERSEND_FROM_EMAIL`, and `MAILERSEND_FROM_NAME` only in the SvelteKit server environment. Set the equivalent `MAILERSEND_API_KEY` and sender variables as Supabase Edge Function secrets for `notify` and `mailer_two`. The application never exposes these credentials to the browser. Supabase Auth continues to own verification and password-reset links; MailerSend is used for application-status communications and vendor/admin notifications.
 
 ## AES field encryption
 

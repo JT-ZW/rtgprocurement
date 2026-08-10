@@ -10,7 +10,7 @@ export async function sendTransactionalEmail(input: {
   html: string;
   text: string;
 }) {
-  const token = env.MAILERSEND_API_TOKEN;
+  const token = env.MAILERSEND_API_TOKEN || env.MAILERSEND_API_KEY;
   const fromEmail = env.MAILERSEND_FROM_EMAIL;
   if (!token || !fromEmail) return { sent: false, skipped: true };
 
