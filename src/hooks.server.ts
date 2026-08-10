@@ -44,6 +44,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 
   const { url, anonKey } = getPublicSupabaseConfig();
   event.locals.supabase = createServerClient(url, anonKey, {
+    global: {
+      fetch: event.fetch
+    },
     cookies: {
       getAll: () => event.cookies.getAll(),
       setAll: (cookies) => {

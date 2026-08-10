@@ -22,7 +22,10 @@ const expected = [
   '066_enterprise_audit_normalization.sql',
   '067_document_upload_size_limit.sql',
   '068_encrypted_supplier_fields.sql',
-  '069_compliance_job.sql'
+  '069_compliance_job.sql',
+  '073_price_benchmarking.sql',
+  '074_price_benchmark_workflows.sql',
+  '075_price_benchmark_public_access_hardening.sql'
 ];
 
 const failures = [];
@@ -96,6 +99,25 @@ requireSql('066_enterprise_audit_normalization.sql', [
   'normalize_audit_log_baas',
   'BEFORE INSERT OR UPDATE ON public.audit_logs',
   'ALTER COLUMN resource_type SET NOT NULL'
+]);
+requireSql('073_price_benchmarking.sql', [
+  'price_benchmark_items',
+  'price_benchmark_observations',
+  'create_price_benchmark_item_baas',
+  'record_price_benchmark_observation_baas'
+]);
+requireSql('074_price_benchmark_workflows.sql', [
+  'price_benchmark_upload_batches',
+  'price_benchmark_upload_lines',
+  'price-quotations',
+  'publish_price_benchmark_batch_baas'
+]);
+requireSql('075_price_benchmark_public_access_hardening.sql', [
+  'FROM pg_policies',
+  'REVOKE ALL PRIVILEGES ON public.price_benchmark_items FROM anon, public',
+  'REVOKE ALL PRIVILEGES ON public.price_benchmark_observations FROM anon, public',
+  'price_benchmark_items_admin_select',
+  'price_benchmark_observations_admin_select'
 ]);
 
 if (failures.length > 0) {

@@ -149,6 +149,16 @@ export const load = async ({ locals, params }) => {
   } else if (section === 'users/admin') {
     const { data } = await db.from('admin_users').select('id,auth_user_id,email,full_name,role,is_active,created_at,last_login').order('created_at', { ascending: false });
     payload = { admins: data || [] };
+  } else if (section === 'price-tracking' || section.startsWith('price-tracking/')) {
+    const [{ data: benchmarkItems, error: itemError }, { data: benchmarkObservations, error: observationError }, { data: benchmarkSuppliers, error: supplierError }, { data: benchmarkBatches, error: batchError }, { data: benchmarkUploadLines, error: lineError }] = await Promise.all([
+      db.from('price_benchmark_items').select('id,item_code,item_name,category,specification,standard_uom,is_active,created_at').eq('is_active', true).order('item_name').limit(2000),
+      db.from('price_benchmark_observations').select('id,item_id,supplier_id,supplier_name,supplier_region,destination_property,quoted_amount,quoted_quantity,quoted_uom,conversion_factor,standard_uom_snapshot,normalized_price,currency,quote_date,valid_until,tax_included,delivery_included,source_type,source_file_name,source_document_path,source_batch_id,notes,quality_flags,created_at,price_benchmark_items(id,item_code,item_name,category,standard_uom,specification)').eq('status', 'ACTIVE').order('quote_date', { ascending: false }).limit(5000),
+      db.from('suppliers').select('id,company_name,country,city').order('company_name').limit(2000),
+      db.from('price_benchmark_upload_batches').select('id,file_name,storage_path,content_type,file_size,status,uploaded_by,uploaded_at,published_at,rejection_reason').order('uploaded_at', { ascending: false }).limit(500),
+      db.from('price_benchmark_upload_lines').select('id,batch_id,line_number,item_id,raw_item_name,supplier_id,supplier_name,supplier_region,destination_property,quoted_amount,quoted_quantity,quoted_uom,conversion_factor,normalized_price,currency,quote_date,valid_until,tax_included,delivery_included,validation_status,validation_messages,quality_flags,observation_id,price_benchmark_items(id,item_code,item_name,standard_uom)').order('created_at', { ascending: false }).limit(5000)
+    ]);
+    if (itemError || observationError || supplierError || batchError || lineError) throw error(500, itemError?.message || observationError?.message || supplierError?.message || batchError?.message || lineError?.message || 'Unable to load price benchmark data');
+    payload = { benchmarkItems: benchmarkItems || [], benchmarkObservations: benchmarkObservations || [], benchmarkSuppliers: benchmarkSuppliers || [], benchmarkBatches: benchmarkBatches || [], benchmarkUploadLines: benchmarkUploadLines || [] };
   } else if (section === 'register-supplier') {
     payload = {};
   } else {
@@ -158,6 +168,12 @@ export const load = async ({ locals, params }) => {
 };
 
 const value = (form: FormData, key: string) => String(form.get(key) || '').trim();
+const medianNumber = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (!sorted.length) return 0;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
 
 export const actions = {
   runComplianceCheck: async ({ locals }) => {
@@ -178,6 +194,173 @@ export const actions = {
     const { error: rpcError } = await locals.supabase.rpc('unsuspend_supplier_baas', { p_supplier_id: supplierId });
     if (rpcError) return fail(400, { message: rpcError.message });
     return { success: true, message: 'Supplier reactivated successfully.' };
+  },
+
+  createBenchmarkItem: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (!['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER'].includes(admin.role)) return fail(403, { message: 'Only procurement managers and system administrators can create benchmark items.' });
+    const form = await request.formData();
+    const itemCode = value(form, 'item_code').toUpperCase().replace(/\s+/g, '-');
+    const itemName = value(form, 'item_name');
+    const category = value(form, 'category') || 'OTHER';
+    const specification = value(form, 'specification') || null;
+    const standardUom = value(form, 'standard_uom');
+    if (!/^[A-Z0-9][A-Z0-9._-]{2,59}$/.test(itemCode)) return fail(400, { message: 'Use an item code with 3-60 letters, numbers, dots, underscores, or hyphens.' });
+    if (itemName.length < 2) return fail(400, { message: 'Enter an item name.' });
+    if (!standardUom) return fail(400, { message: 'Enter the standard unit of measure.' });
+    const { error: rpcError } = await locals.supabase.rpc('create_price_benchmark_item_baas', {
+      p_item_code: itemCode, p_item_name: itemName, p_category: category,
+      p_specification: specification, p_standard_uom: standardUom
+    });
+    if (rpcError) return fail(400, { message: rpcError.message });
+    return { success: true, message: `${itemName} was added to the benchmark catalogue.` };
+  },
+
+  recordBenchmarkPrice: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    const form = await request.formData();
+    const itemId = value(form, 'item_id');
+    const supplierId = value(form, 'supplier_id') || null;
+    const supplierName = value(form, 'supplier_name');
+    const supplierRegion = value(form, 'supplier_region');
+    const destinationProperty = value(form, 'destination_property') || null;
+    const quotedAmount = Number(value(form, 'quoted_amount'));
+    const quotedQuantity = Number(value(form, 'quoted_quantity'));
+    const quotedUom = value(form, 'quoted_uom');
+    const conversionFactor = Number(value(form, 'conversion_factor') || '1');
+    const currency = value(form, 'currency') || 'USD';
+    const quoteDate = value(form, 'quote_date') || null;
+    const validUntil = value(form, 'valid_until') || null;
+    const taxIncluded = form.get('tax_included') === 'on';
+    const deliveryIncluded = form.get('delivery_included') === 'on';
+    const notes = value(form, 'notes') || null;
+    if (!itemId || !supplierName || !supplierRegion || !quotedUom) return fail(400, { message: 'Item, supplier, region, amount, quantity, and units are required.' });
+    if (!Number.isFinite(quotedAmount) || quotedAmount <= 0) return fail(400, { message: 'Quoted amount must be greater than zero.' });
+    if (!Number.isFinite(quotedQuantity) || quotedQuantity <= 0) return fail(400, { message: 'Quoted quantity must be greater than zero.' });
+    if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) return fail(400, { message: 'Conversion factor must be greater than zero.' });
+    if (!['USD', 'ZIG', 'ZAR'].includes(currency)) return fail(400, { message: 'Select a supported currency.' });
+    const { error: rpcError } = await locals.supabase.rpc('record_price_benchmark_observation_baas', {
+      p_item_id: itemId, p_supplier_id: supplierId, p_supplier_name: supplierName,
+      p_supplier_region: supplierRegion, p_destination_property: destinationProperty,
+      p_quoted_amount: quotedAmount, p_quoted_quantity: quotedQuantity, p_quoted_uom: quotedUom,
+      p_conversion_factor: conversionFactor, p_currency: currency, p_quote_date: quoteDate,
+      p_valid_until: validUntil, p_tax_included: taxIncluded, p_delivery_included: deliveryIncluded,
+      p_notes: notes
+    });
+    if (rpcError) return fail(400, { message: rpcError.message });
+    return { success: true, message: `Price recorded by ${admin.full_name}. The observation is now available for benchmarking.` };
+  },
+
+  updateBenchmarkItem: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (!['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER'].includes(admin.role)) return fail(403, { message: 'Only procurement managers and system administrators can manage catalogue items.' });
+    const form = await request.formData();
+    const itemId = value(form, 'item_id');
+    const itemName = value(form, 'item_name');
+    const category = value(form, 'category') || 'OTHER';
+    const specification = value(form, 'specification') || null;
+    const standardUom = value(form, 'standard_uom');
+    const { error: rpcError } = await locals.supabase.rpc('update_price_benchmark_item_baas', {
+      p_item_id: itemId, p_item_name: itemName, p_category: category,
+      p_specification: specification, p_standard_uom: standardUom
+    });
+    if (rpcError) return fail(400, { message: rpcError.message });
+    return { success: true, message: `${itemName} was updated.` };
+  },
+
+  retireBenchmarkItem: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (!['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER'].includes(admin.role)) return fail(403, { message: 'Only procurement managers and system administrators can retire catalogue items.' });
+    const form = await request.formData();
+    const itemId = value(form, 'item_id');
+    const { error: rpcError } = await locals.supabase.rpc('retire_price_benchmark_item_baas', { p_item_id: itemId });
+    if (rpcError) return fail(400, { message: rpcError.message });
+    return { success: true, message: 'Catalogue item retired. Historical observations remain available.' };
+  },
+
+  uploadBenchmarkQuotation: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    const form = await request.formData();
+    const file = form.get('quote_file');
+    if (!(file instanceof File) || file.size <= 0) return fail(400, { message: 'Upload a quotation document.' });
+    if (file.size > 20 * 1024 * 1024) return fail(400, { message: 'Quotation documents must be 20 MB or smaller.' });
+    const allowedTypes = new Set(['application/pdf', 'text/csv', 'application/csv', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/jpeg', 'image/png']);
+    if (file.type && !allowedTypes.has(file.type)) return fail(400, { message: 'Use PDF, CSV, Excel, JPG, or PNG quotation documents.' });
+    const itemIds = form.getAll('line_item_id').map((entry) => String(entry).trim());
+    const rawItemNames = form.getAll('line_item_name').map((entry) => String(entry).trim());
+    const supplierIds = form.getAll('line_supplier_id').map((entry) => String(entry).trim());
+    const supplierNames = form.getAll('line_supplier_name').map((entry) => String(entry).trim());
+    const supplierRegions = form.getAll('line_supplier_region').map((entry) => String(entry).trim());
+    const destinationProperties = form.getAll('line_destination_property').map((entry) => String(entry).trim());
+    const quotedAmounts = form.getAll('line_quoted_amount').map((entry) => String(entry).trim());
+    const quotedQuantities = form.getAll('line_quoted_quantity').map((entry) => String(entry).trim());
+    const quotedUoms = form.getAll('line_quoted_uom').map((entry) => String(entry).trim());
+    const conversionFactors = form.getAll('line_conversion_factor').map((entry) => String(entry).trim());
+    const currencies = form.getAll('line_currency').map((entry) => String(entry).trim());
+    const quoteDates = form.getAll('line_quote_date').map((entry) => String(entry).trim());
+    const validUntilDates = form.getAll('line_valid_until').map((entry) => String(entry).trim());
+    const taxFlags = form.getAll('line_tax_included').map((entry) => String(entry));
+    const deliveryFlags = form.getAll('line_delivery_included').map((entry) => String(entry));
+    const rowCount = Math.max(itemIds.length, supplierNames.length, quotedAmounts.length);
+    if (!rowCount || rowCount > 100) return fail(400, { message: 'Add between 1 and 100 quotation line items.' });
+
+    const { url, serviceRoleKey } = getServiceSupabaseConfig();
+    const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
+    const selectedItemIds = itemIds.filter(Boolean);
+    const { data: catalogueItems, error: catalogueError } = selectedItemIds.length
+      ? await service.from('price_benchmark_items').select('id,standard_uom').in('id', selectedItemIds).eq('is_active', true)
+      : { data: [], error: null };
+    if (catalogueError) return fail(500, { message: catalogueError.message });
+    const itemMap = new Map((catalogueItems || []).map((item: any) => [item.id, item]));
+    const { data: existingObservations } = await service.from('price_benchmark_observations').select('item_id,supplier_name,quote_date,normalized_price,currency').eq('status', 'ACTIVE').limit(5000);
+    const fileName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(-180) || 'quotation';
+    const batchId = crypto.randomUUID();
+    const storagePath = `${admin.id}/${batchId}-${fileName}`;
+    const { error: uploadError } = await service.storage.from('price-quotations').upload(storagePath, new Uint8Array(await file.arrayBuffer()), { contentType: file.type || 'application/octet-stream', upsert: false });
+    if (uploadError) return fail(500, { message: `Quotation document could not be stored: ${uploadError.message}` });
+    const { error: batchError } = await service.from('price_benchmark_upload_batches').insert({ id: batchId, file_name: file.name, storage_path: storagePath, content_type: file.type || 'application/octet-stream', file_size: file.size, status: 'REVIEW', uploaded_by: admin.id });
+    if (batchError) { await service.storage.from('price-quotations').remove([storagePath]); return fail(500, { message: batchError.message }); }
+
+    const lineRows = Array.from({ length: rowCount }, (_, index) => {
+      const item = itemMap.get(itemIds[index]);
+      const supplierName = supplierNames[index] || '';
+      const supplierRegion = supplierRegions[index] || '';
+      const currency = currencies[index] || '';
+      const amount = Number(quotedAmounts[index]);
+      const quantity = Number(quotedQuantities[index]);
+      const factor = Number(conversionFactors[index] || '1');
+      const messages: string[] = [];
+      if (!item) messages.push('Select an active catalogue item.');
+      if (supplierName.length < 2) messages.push('Supplier name is required.');
+      if (supplierRegion.length < 2) messages.push('Supplier region is required.');
+      if (!Number.isFinite(amount) || amount <= 0) messages.push('Quoted amount must be greater than zero.');
+      if (!Number.isFinite(quantity) || quantity <= 0) messages.push('Quoted quantity must be greater than zero.');
+      if (!quotedUoms[index]) messages.push('Quoted unit is required.');
+      if (!Number.isFinite(factor) || factor <= 0) messages.push('Conversion factor must be greater than zero.');
+      if (!['USD', 'ZIG', 'ZAR'].includes(currency)) messages.push('Currency is not supported.');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(quoteDates[index] || '')) messages.push('Quote date is required.');
+      if (validUntilDates[index] && quoteDates[index] && validUntilDates[index] < quoteDates[index]) messages.push('Validity date cannot be before quote date.');
+      const duplicate = (existingObservations || []).some((observation: any) => observation.item_id === itemIds[index] && observation.supplier_name?.toLowerCase() === supplierName.toLowerCase() && observation.quote_date === quoteDates[index]);
+      if (duplicate) messages.push('A matching item, supplier, and quote date already exists.');
+      const normalized = Number.isFinite(amount) && Number.isFinite(quantity) && Number.isFinite(factor) && quantity > 0 && factor > 0 ? amount / (quantity * factor) : null;
+      const comparable = (existingObservations || []).filter((observation: any) => observation.item_id === itemIds[index] && observation.currency === currency).map((observation: any) => Number(observation.normalized_price)).filter((price: number) => Number.isFinite(price));
+      const baseline = comparable.length ? medianNumber(comparable) : null;
+      const qualityFlags = baseline && normalized ? { outlier: normalized > baseline * 2 || normalized < baseline / 2, reference_price: baseline } : {};
+      return { batch_id: batchId, line_number: index + 1, item_id: item?.id || null, raw_item_name: rawItemNames[index] || null, supplier_id: supplierIds[index] || null, supplier_name: supplierName || null, supplier_region: supplierRegion || null, destination_property: destinationProperties[index] || null, quoted_amount: Number.isFinite(amount) ? amount : null, quoted_quantity: Number.isFinite(quantity) ? quantity : null, quoted_uom: quotedUoms[index] || null, conversion_factor: Number.isFinite(factor) ? factor : null, currency: currency || null, quote_date: quoteDates[index] || null, valid_until: validUntilDates[index] || null, tax_included: taxFlags[index] === 'true' || taxFlags[index] === 'on', delivery_included: deliveryFlags[index] === 'true' || deliveryFlags[index] === 'on', validation_status: messages.some((message) => message.includes('already exists')) ? 'DUPLICATE' : messages.length ? 'INVALID' : 'VALID', validation_messages: messages, quality_flags: qualityFlags };
+    });
+    const { error: lineError } = await service.from('price_benchmark_upload_lines').insert(lineRows);
+    if (lineError) { await service.from('price_benchmark_upload_batches').delete().eq('id', batchId); await service.storage.from('price-quotations').remove([storagePath]); return fail(500, { message: lineError.message }); }
+    return { success: true, message: `Quotation uploaded for review. ${lineRows.filter((row) => row.validation_status === 'VALID').length} line(s) are ready and ${lineRows.filter((row) => row.validation_status !== 'VALID').length} require attention.` };
+  },
+
+  publishBenchmarkBatch: async ({ request, locals }) => {
+    const { admin } = await requireAdmin(locals);
+    if (!['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER'].includes(admin.role)) return fail(403, { message: 'Only procurement managers and system administrators can publish quotation batches.' });
+    const form = await request.formData();
+    const batchId = value(form, 'batch_id');
+    const { data, error: rpcError } = await locals.supabase.rpc('publish_price_benchmark_batch_baas', { p_batch_id: batchId });
+    if (rpcError) return fail(400, { message: rpcError.message });
+    return { success: true, message: `Quotation batch published. ${data || 0} price observation(s) were added to the benchmark.` };
   },
   createAdmin: async ({ request, locals }) => {
     const { admin } = await requireAdmin(locals);

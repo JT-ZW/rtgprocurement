@@ -23,7 +23,13 @@
     ['/admin/suspended', 'Suspended', ShieldBan]
   ] as const;
   const procurementLinks = [
-    ['/admin/price-tracking', 'Price tracking', Tags]
+    ['/admin/price-tracking', 'Overview', Tags],
+    ['/admin/price-tracking/catalogue', 'Item catalogue', Tags],
+    ['/admin/price-tracking/enter-price', 'Enter price', Tags],
+    ['/admin/price-tracking/upload', 'Upload quotation', Tags],
+    ['/admin/price-tracking/matrix', 'Comparison matrix', Tags],
+    ['/admin/price-tracking/history', 'Item history', Tags],
+    ['/admin/price-tracking/review', 'Review queue', Tags]
   ] as const;
   let supplierOpen = $state(true);
   let procurementOpen = $state(true);
@@ -67,7 +73,7 @@
       {/each}{/if}
       <button class="nav-group" class:expanded={procurementOpen} onclick={() => procurementOpen = !procurementOpen} aria-expanded={procurementOpen}><span><ClipboardList size={17}/> Price Tracking</span>{#if procurementOpen}<ChevronDown size={16}/>{:else}<ChevronRight size={16}/>{/if}</button>
       {#if procurementOpen}{#each procurementLinks as [href, label, Icon]}
-        <a class="sub-link" class:active={page.url.pathname === href} {href} onclick={() => menuOpen = false}><Icon/><span>{label}</span><em>New</em></a>
+        <a class="sub-link" class:active={page.url.pathname === href} {href} onclick={() => menuOpen = false}><Icon/><span>{label}</span>{#if href === '/admin/price-tracking'}<em>New</em>{/if}</a>
       {/each}{/if}
       {#if ['SYSTEM_ADMIN','PROCUREMENT_MANAGER'].includes(profile?.role)}
         <button class="nav-group" class:expanded={usersOpen} onclick={() => usersOpen = !usersOpen} aria-expanded={usersOpen}><span><UserCog size={17}/> User management</span>{#if usersOpen}<ChevronDown size={16}/>{:else}<ChevronRight size={16}/>{/if}</button>
