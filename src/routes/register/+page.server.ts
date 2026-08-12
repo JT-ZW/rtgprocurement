@@ -29,6 +29,20 @@ function indexedRows(form: FormData, prefix: string, fields: string[], maximum: 
   return rows;
 }
 
+function registrationVerificationRedirect(requestOrigin: string) {
+  return `${getTrustedAppOrigin(requestOrigin)}/auth/callback?next=${encodeURIComponent('/register?step=2')}`;
+}
+
+async function authEmailExists(admin: any, email: string) {
+  for (let page = 1; page <= 100; page += 1) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) return false;
+    if (data.users.some((user: { email?: string }) => user.email?.toLowerCase() === email)) return true;
+    if (!data.nextPage) return false;
+  }
+  return false;
+}
+
 export const load = async ({ locals, url }) => {
   const { user } = await locals.safeGetSession();
   if (!user) return { hasAccount: false, accountId: null, accountEmail: null, supplier: null, requirements: [], documents: [], categories: [], draft: null };
@@ -57,6 +71,30 @@ export const load = async ({ locals, url }) => {
 };
 
 export const actions = {
+  checkEmail: async ({ request }) => {
+    const form = await request.formData();
+    const email = text(form, 'email').toLowerCase();
+    if (!isEmail(email)) {
+      return fail(400, { message: 'Enter a valid business email address.', stage: 'account', email, emailCheck: 'invalid' });
+    }
+
+    const { url: serviceUrl, serviceRoleKey } = getServiceSupabaseConfig();
+    const admin = createClient(serviceUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
+    const { data: existingSupplier } = await admin.from('suppliers').select('id').eq('email', email).maybeSingle();
+    const existingAuthUser = existingSupplier ? false : await authEmailExists(admin, email);
+
+    if (existingAuthUser || existingSupplier) {
+      return {
+        stage: 'account',
+        email,
+        emailCheck: 'exists',
+        message: 'An account is already registered with this email address. Sign in instead to continue or resume your supplier application.'
+      };
+    }
+
+    return { stage: 'account', email, emailCheck: 'available', message: 'This email is available for a new supplier account.' };
+  },
+
   createAccount: async ({ request, locals, url }) => {
     const form = await request.formData();
     const email = text(form, 'email').toLowerCase();
@@ -72,11 +110,20 @@ export const actions = {
     if (passwordError) return fail(400, { message: passwordError, stage: 'account' });
     if (password !== confirmation) return fail(400, { message: 'Passwords do not match.', stage: 'account' });
 
-    const { data: existingLogin } = await locals.supabase.auth.signInWithPassword({ email, password });
-    if (existingLogin.user) {
-      const { data: existingSupplier } = await locals.supabase.from('suppliers').select('id,status').eq('auth_user_id', existingLogin.user.id).maybeSingle();
-      if (!existingSupplier) throw redirect(303, '/register?step=2');
-      throw redirect(303, ['INCOMPLETE', 'NEED_MORE_INFO'].includes(existingSupplier.status) ? '/register?step=4' : '/vendor/dashboard');
+    // Check the auth directory and supplier records before signup. This prevents
+    // duplicate accounts even when the existing account has an unconfirmed email
+    // or the user enters a different password from the original one.
+    const { url: serviceUrl, serviceRoleKey } = getServiceSupabaseConfig();
+    const admin = createClient(serviceUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
+    const { data: existingSupplier } = await admin.from('suppliers').select('id').eq('email', email).maybeSingle();
+    const existingAuthUser = existingSupplier ? false : await authEmailExists(admin, email);
+    if (existingAuthUser || existingSupplier) {
+      return fail(409, {
+        message: 'An account is already registered with this email address. You cannot create another account with it. Please sign in instead to continue or resume your supplier application.',
+        stage: 'account',
+        accountExists: true,
+        email
+      });
     }
 
     const consentAt = new Date().toISOString();
@@ -84,7 +131,7 @@ export const actions = {
       email,
       password,
       options: {
-        emailRedirectTo: `${getTrustedAppOrigin(url.origin)}/auth/callback?next=${encodeURIComponent('/register?step=2')}`,
+        emailRedirectTo: registrationVerificationRedirect(url.origin),
         data: { role: 'VENDOR', privacy_consent_at: consentAt, privacy_consent_version: CONSENT_VERSION }
       }
     });
@@ -93,14 +140,48 @@ export const actions = {
       return fail(400, {
         message: /rate limit/i.test(authMessage)
           ? 'Too many account emails have been requested recently. Please wait a few minutes and try again.'
+          : /not authorized/i.test(authMessage)
+          ? 'Supabase Auth is not currently configured to send verification emails to this address. Configure custom SMTP, then try again.'
           : authMessage.toLowerCase().includes('registered')
           ? 'An account already exists for this email. Sign in to resume registration.'
           : authMessage,
         stage: 'account'
       });
     }
-    if (!created.session) return { success: true, verificationPending: true, message: 'Check your email and follow the secure verification link. After verification, sign in to continue your registration.', stage: 'account' };
+    if (!created.session) return { success: true, verificationPending: true, email, message: 'Check your email and follow the secure verification link. After verification, sign in to continue your registration.', stage: 'account' };
     throw redirect(303, '/register?step=2');
+  },
+
+  resendVerification: async ({ request, locals, url }) => {
+    const form = await request.formData();
+    const email = text(form, 'email').toLowerCase();
+    if (!isEmail(email)) {
+      return fail(400, { message: 'Enter the email address used to create your account.', stage: 'account', verificationPending: true, email });
+    }
+
+    const { error } = await locals.supabase.auth.resend({
+      type: 'signup',
+      email,
+      options: { emailRedirectTo: registrationVerificationRedirect(url.origin) }
+    });
+    if (error) {
+      return fail(400, {
+        message: /not authorized/i.test(error.message)
+          ? 'Supabase Auth is not currently configured to send verification emails to this address. Configure custom SMTP, then try again.'
+          : /rate limit/i.test(error.message)
+          ? 'Too many verification emails have been requested. Please wait a few minutes and try again.'
+          : 'We could not send a new verification email right now. Check your inbox and spam folder, then try again shortly.',
+        stage: 'account', verificationPending: true, email
+      });
+    }
+    return {
+      success: true,
+      verificationPending: true,
+      verificationSent: true,
+      email,
+      message: 'A new verification email has been sent. Check your inbox and spam or junk folder.',
+      stage: 'account'
+    };
   },
 
   saveDraft: async ({ request, locals }) => {
@@ -132,7 +213,7 @@ export const actions = {
     const country = text(form, 'country');
     const isFarmer = text(form, 'is_farmer') === 'yes';
     const isZimbabwe = ['zimbabwe', 'zw'].includes(country.toLowerCase());
-    const categories = isFarmer ? ['FRESH_FARM_PRODUCE'] : [...new Set(form.getAll('categories').map(String))].slice(0, 6);
+    const categories: string[] = isFarmer ? ['SMALL_SCALE_FARMERS'] : [...new Set(form.getAll('categories').map((value) => String(value)))].slice(0, 6);
     const directors = indexedRows(form, 'directors', ['full_name', 'gender', 'date_of_birth'], 3);
     const references = indexedRows(form, 'references', [
       'company_name', 'contact_person_name', 'email', 'phone', 'relationship', 'service_product',

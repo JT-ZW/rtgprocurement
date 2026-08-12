@@ -11,14 +11,16 @@ export const GET = async ({ url, locals }) => {
     const { error } = await locals.supabase.auth.exchangeCodeForSession(code);
     if (error) {
       const login = requestedNext.includes('portal=admin') ? '/admin/login' : '/vendor/login';
-      throw redirect(303, `${login}?recovery=failed`);
+      const reason = tokenType === 'signup' || requestedNext.includes('/register') ? 'verification-failed' : 'recovery=failed';
+      throw redirect(303, `${login}?${reason}`);
     }
   }
   if (!code && tokenHash && tokenType) {
     const { error } = await locals.supabase.auth.verifyOtp({ type: tokenType, token_hash: tokenHash });
     if (error) {
       const login = requestedNext.includes('portal=admin') ? '/admin/login' : '/vendor/login';
-      throw redirect(303, `${login}?recovery=failed`);
+      const reason = tokenType === 'signup' || requestedNext.includes('/register') ? 'verification-failed' : 'recovery=failed';
+      throw redirect(303, `${login}?${reason}`);
     }
   }
   throw redirect(303, next);

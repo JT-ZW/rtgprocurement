@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { enhance } from '$app/forms';
+  import { deserialize, enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount, tick } from 'svelte';
@@ -22,7 +22,7 @@
     draft?: { payload?: Record<string, string | string[]>; step?: number; updated_at?: string } | null;
   };
 
-  let { form, data }: { form?: { message?: string; stage?: string; success?: boolean; verificationPending?: boolean }; data: PageData } = $props();
+  let { form, data }: { form?: { message?: string; stage?: string; success?: boolean; verificationPending?: boolean; verificationSent?: boolean; accountExists?: boolean; email?: string; emailCheck?: string }; data: PageData } = $props();
   const db = getSupabase();
   const draftKey = $derived(`rtg-supplier-registration-draft-v3:${data.accountId || 'anonymous'}`);
   const stepLabels = ['Account', 'Business & Location', 'Details', 'Documents'];
@@ -66,6 +66,12 @@
   let actionError = $state('');
   let password = $state('');
   let confirmPassword = $state('');
+  let email = $state('');
+  let emailCheckStatus = $state<'idle' | 'checking' | 'available' | 'exists' | 'invalid' | 'error'>('idle');
+  let emailCheckMessage = $state('');
+  let emailCheckTimer: number | undefined;
+  let emailCheckAbort: AbortController | undefined;
+  let lastCheckedEmail = $state('');
   let showPassword = $state(false);
   let showConfirmPassword = $state(false);
   let missingFields = $state<string[]>([]);
@@ -93,6 +99,7 @@
   ]);
   const passwordStrong = $derived(passwordMinLength && passwordHasUppercase && passwordHasLowercase && passwordHasNumber && passwordHasSpecial);
   const passwordMatches = $derived(confirmPassword.length > 0 && password === confirmPassword);
+  const emailLooksValid = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
   const taxIdError = $derived(!isFarmer && taxIdValue.length > 0 && (country === 'Zimbabwe' ? !/^\d{10}$/.test(taxIdValue) : !/^\d+$/.test(taxIdValue)) ? (country === 'Zimbabwe' ? 'Enter exactly 10 digits.' : 'Numbers only.') : '');
 
   $effect(() => {
@@ -104,6 +111,14 @@
       consentAccepted = data.hasAccount;
       showConsent = !data.hasAccount;
       initialized = true;
+    }
+  });
+
+  $effect(() => {
+    if (form?.email && email !== form.email) email = form.email;
+    if (form?.accountExists && form.email) {
+      emailCheckStatus = 'exists';
+      emailCheckMessage = String(form.message || 'An account already exists for this email address.');
     }
   });
 
@@ -126,6 +141,47 @@
   function removeReference(index: number) { if (references.length > 1) references = references.filter((_, i) => i !== index); }
   function acceptConsent() { consentAccepted = true; showConsent = false; }
   function declineConsent() { window.location.href = '/'; }
+  function scheduleEmailCheck(event: Event) {
+    email = (event.currentTarget as HTMLInputElement).value;
+    emailCheckStatus = 'idle';
+    emailCheckMessage = '';
+    lastCheckedEmail = '';
+    if (emailCheckTimer) window.clearTimeout(emailCheckTimer);
+    if (emailCheckAbort) emailCheckAbort.abort();
+    if (emailLooksValid(email)) emailCheckTimer = window.setTimeout(() => checkEmailAvailability(), 450);
+  }
+  async function checkEmailAvailability() {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!emailLooksValid(normalizedEmail)) {
+      emailCheckStatus = normalizedEmail ? 'invalid' : 'idle';
+      emailCheckMessage = normalizedEmail ? 'Enter a valid business email address.' : '';
+      return;
+    }
+    if (lastCheckedEmail === normalizedEmail) return;
+    emailCheckAbort?.abort();
+    emailCheckAbort = new AbortController();
+    emailCheckStatus = 'checking';
+    emailCheckMessage = 'Checking this email address…';
+    const body = new FormData();
+    body.set('email', normalizedEmail);
+    try {
+      const response = await fetch('?/checkEmail', { method: 'POST', body, signal: emailCheckAbort.signal });
+      const result = deserialize(await response.text());
+      if (result.type === 'success') {
+        const resultData = (result.data || {}) as { emailCheck?: string; message?: string };
+        emailCheckStatus = resultData.emailCheck === 'exists' ? 'exists' : 'available';
+        emailCheckMessage = String(resultData.message || '');
+        lastCheckedEmail = normalizedEmail;
+      } else {
+        emailCheckStatus = 'error';
+        emailCheckMessage = String(result.type === 'failure' ? (result.data as any)?.message : 'We could not verify this email yet. You can continue and we will check it before creating the account.');
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      emailCheckStatus = 'error';
+      emailCheckMessage = 'We could not verify this email yet. You can continue and we will check it before creating the account.';
+    }
+  }
   function saveDraftSoon() { window.setTimeout(saveDraft); }
   let saveNotice = $state('');
   function saveApplication() {
@@ -174,6 +230,7 @@
       selected = Array.isArray(draft.selected) ? draft.selected.slice(0, 6) : Array.isArray(categoryValues) ? categoryValues.slice(0, 6) : categoryValues ? [categoryValues] : [];
       country = typeof draft.country === 'string' ? draft.country : value('country');
       isFarmer = country === 'Zimbabwe' && (draft.isFarmer !== undefined ? Boolean(draft.isFarmer) : value('is_farmer') === 'yes');
+      if (isFarmer) selected = ['SMALL_SCALE_FARMERS'];
       if (Array.isArray(draft.directors) && draft.directors.length) directors = draft.directors.slice(0, 3);
       else {
         const restoredDirectors: Director[] = [];
@@ -336,7 +393,7 @@
 
 {#if showConsent}<PrivacyConsentModal onAccept={acceptConsent} onDecline={declineConsent}/>{/if}
 {#if saveNotice}<div class="feedback-toast success" role="status"><strong>Saved</strong><span>{saveNotice}</span></div>{/if}
-{#if actionError || form?.message}<div id="form-error" class:success={form?.success && !actionError} class="feedback-toast" role={form?.success && !actionError ? 'status' : 'alert'}><strong>{form?.success && !actionError ? 'Account verification' : 'Action needed'}</strong><span>{actionError || form?.message}</span></div>{/if}
+{#if actionError || form?.message}<div id="form-error" class:success={form?.success && !actionError} class="feedback-toast" role={form?.success && !actionError ? 'status' : 'alert'}><strong>{form?.success && !actionError ? 'Account verification' : form?.accountExists ? 'Account already exists' : 'Action needed'}</strong><span>{actionError || form?.message}</span>{#if form?.accountExists}<a class="btn secondary sm" href={`/vendor/login?email=${encodeURIComponent(form.email || '')}&reason=account-exists`}>Sign in instead</a>{/if}</div>{/if}
 
 <main class:account-layout={step === 1} class="page">
   {#if step === 1}<aside class="account-branding"><a href="/" class="brand"><img class="brand-logo" src="/RTG%20Logo.png" alt="RTG Logo"/><span>Supplier Registration</span></a><div class="account-brand-copy"><p class="eyebrow">RTG supplier portal</p><h2>Build a trusted supplier relationship.</h2><p>Create your secure portal account to submit documents, track progress, and stay connected with RTG procurement.</p><div class="account-benefits"><span><CheckCircle2 size={17}/> Secure account access</span><span><CheckCircle2 size={17}/> Save and resume your application</span><span><CheckCircle2 size={17}/> Direct procurement communication</span></div></div><small>Rainbow Tourism Group · Supplier governance</small></aside>{/if}
@@ -357,15 +414,19 @@
         <form class="form-body stack" method="POST" action="?/createAccount" onsubmit={() => localStorage.setItem('rtg:last-authenticated-activity', String(Date.now()))} use:enhance={() => { actionError = ''; submitting = true; return async ({ result, update }) => { if (result.type === 'failure') actionError = String((result.data as any)?.message || 'We could not create your account. Review the highlighted fields and try again.'); else if (result.type === 'error') actionError = String(result.error?.message || 'We could not create your account. Please try again.'); await update({ reset: false }); submitting = false; if (actionError) { await tick(); document.getElementById('form-error')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }; }}>
           <div><h2>Create Your Account</h2><p class="muted">Your login credentials for the RTG Vendor Portal.</p><p class="muted">Already registered? <a class="inline-link" href="/vendor/login">Sign in to resume your application.</a></p></div>
           {#if form?.verificationPending}
-            <div class="alert success"><CheckCircle2 size={18}/><span><strong>Verify your email to continue.</strong><br/>{form.message}</span></div>
+            <div class="alert success verification-panel"><CheckCircle2 size={18}/><span><strong>Verify your email to continue.</strong><br/>{form.message}</span><input type="hidden" name="email" value={form.email || email}/><div class="verification-actions"><button class="btn secondary sm" type="submit" formaction="?/resendVerification" formmethod="POST" formnovalidate disabled={submitting}>Resend verification email</button><a class="btn ghost sm" href={`/vendor/login?email=${encodeURIComponent(form.email || email)}`}>Go to sign in</a></div></div>
           {:else}
           {#if consentAccepted}<div class="alert success consent-confirmed"><CheckCircle2 size={18}/> Privacy terms accepted. You can now create your account.</div>{/if}
           <input type="hidden" name="consent" value={consentAccepted ? 'yes' : ''}/>
-          <div class="field"><label for="account_email">Email Address *</label><input id="account_email" name="email" type="text" inputmode="email" autocomplete="email" required/></div>
-          <div class="field"><label for="account_password">Password *</label><div class="password-input-wrap"><input id="account_password" name="password" bind:value={password} type={showPassword ? 'text' : 'password'} minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="password-help password-rules" required/><button class="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onclick={() => showPassword = !showPassword}>{#if showPassword}<EyeOff size={19}/>{:else}<Eye size={19}/>{/if}</button></div><small id="password-help">Use 12–128 characters with uppercase, lowercase, number, and special characters.</small></div>
-          <div id="password-rules" class="password-rules" aria-live="polite"><strong>Password requirements</strong>{#each passwordRules as rule}<span class:rule-met={rule.met} class="password-rule">{#if rule.met}<Check size={15}/>{:else}<X size={15}/>{/if}{rule.label}</span>{/each}</div>
-          <div class="field"><label for="account_confirm">Confirm Password *</label><div class="password-input-wrap"><input id="account_confirm" name="confirm_password" bind:value={confirmPassword} type={showConfirmPassword ? 'text' : 'password'} minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="confirm-status" required/><button class="password-toggle" type="button" aria-label={showConfirmPassword ? 'Hide confirmed password' : 'Show confirmed password'} aria-pressed={showConfirmPassword} onclick={() => showConfirmPassword = !showConfirmPassword}>{#if showConfirmPassword}<EyeOff size={19}/>{:else}<Eye size={19}/>{/if}</button></div>{#if confirmPassword}<small id="confirm-status" class:status-ok={passwordMatches} class:status-error={!passwordMatches}>{passwordMatches ? 'Passwords match.' : 'Passwords do not match yet.'}</small>{/if}</div>
-          <div class="form-actions end"><button class="btn" type="submit" disabled={!consentAccepted || !passwordStrong || !passwordMatches || submitting}>{submitting ? 'Creating account…' : 'Create Account & Continue'} {#if !submitting}<ArrowRight size={17}/>{/if}</button></div>
+          <div class="field"><label for="account_email">Email Address *</label><input id="account_email" name="email" type="text" inputmode="email" autocomplete="email" bind:value={email} oninput={scheduleEmailCheck} onblur={checkEmailAvailability} required/>{#if emailCheckStatus === 'checking'}<small class="muted" aria-live="polite">Checking whether this email already has an account…</small>{:else if emailCheckStatus === 'available'}<small class="status-ok" aria-live="polite">{emailCheckMessage}</small>{:else if emailCheckStatus === 'invalid'}<small class="status-error" aria-live="polite">{emailCheckMessage}</small>{:else if emailCheckStatus === 'error'}<small class="muted" aria-live="polite">{emailCheckMessage}</small>{/if}</div>
+          {#if emailCheckStatus === 'exists'}
+            <div class="alert error email-check-alert" role="alert"><strong>Account already exists</strong><span>{emailCheckMessage}</span><a class="btn secondary sm" href={`/vendor/login?email=${encodeURIComponent(email)}&reason=account-exists`}>Sign in instead</a></div>
+          {:else}
+            <div class="field"><label for="account_password">Password *</label><div class="password-input-wrap"><input id="account_password" name="password" bind:value={password} type={showPassword ? 'text' : 'password'} minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="password-help password-rules" required/><button class="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onclick={() => showPassword = !showPassword}>{#if showPassword}<EyeOff size={19}/>{:else}<Eye size={19}/>{/if}</button></div><small id="password-help">Use 12–128 characters with uppercase, lowercase, number, and special characters.</small></div>
+            <div id="password-rules" class="password-rules" aria-live="polite"><strong>Password requirements</strong>{#each passwordRules as rule}<span class:rule-met={rule.met} class="password-rule">{#if rule.met}<Check size={15}/>{:else}<X size={15}/>{/if}{rule.label}</span>{/each}</div>
+            <div class="field"><label for="account_confirm">Confirm Password *</label><div class="password-input-wrap"><input id="account_confirm" name="confirm_password" bind:value={confirmPassword} type={showConfirmPassword ? 'text' : 'password'} minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="confirm-status" required/><button class="password-toggle" type="button" aria-label={showConfirmPassword ? 'Hide confirmed password' : 'Show confirmed password'} aria-pressed={showConfirmPassword} onclick={() => showConfirmPassword = !showConfirmPassword}>{#if showConfirmPassword}<EyeOff size={19}/>{:else}<Eye size={19}/>{/if}</button></div>{#if confirmPassword}<small id="confirm-status" class:status-ok={passwordMatches} class:status-error={!passwordMatches}>{passwordMatches ? 'Passwords match.' : 'Passwords do not match yet.'}</small>{/if}</div>
+            <div class="form-actions end"><button class="btn" type="submit" disabled={!consentAccepted || !emailLooksValid(email) || emailCheckStatus === 'checking' || !passwordStrong || !passwordMatches || submitting}>{submitting ? 'Creating account…' : 'Create Account & Continue'} {#if !submitting}<ArrowRight size={17}/>{/if}</button></div>
+          {/if}
           {/if}
         </form>
       {:else if step < 4}
@@ -378,7 +439,7 @@
             <div><h2>Location &amp; Supplier Type</h2><p class="muted">Your country determines whether you register as a local, foreign, or small-scale farmer supplier.</p></div>
             <div class="field"><label for="country_select">Country *</label><select id="country_select" bind:value={country} required onchange={() => { if (country !== 'Zimbabwe') isFarmer = false; saveDraftSoon(); }}><option value="">Select a country</option>{#each countries as option}<option value={option}>{option}</option>{/each}</select></div>
             {#if country === 'Zimbabwe'}
-              <label class="farmer-toggle"><input type="checkbox" bind:checked={isFarmer} onchange={() => { if (isFarmer) { selected = ['FRESH_FARM_PRODUCE']; directors = directors.slice(0, 1); } saveDraftSoon(); }}/><span><strong>I am a small-scale farmer</strong><small>Select this if you are a local small-scale agricultural producer. A simplified application form applies.</small></span></label>
+              <label class="farmer-toggle"><input type="checkbox" bind:checked={isFarmer} onchange={() => { if (isFarmer) { selected = ['SMALL_SCALE_FARMERS']; directors = directors.slice(0, 1); } saveDraftSoon(); }}/><span><strong>I am a small-scale farmer</strong><small>Select this if you are a local small-scale agricultural producer. A simplified application form applies.</small></span></label>
             {/if}
             {#if country}<div class="supplier-type">Your supplier type: <strong>{isFarmer ? 'Zimbabwean Small-Scale Farmer' : country === 'Zimbabwe' ? 'Local Zimbabwean Supplier' : 'Foreign Supplier'}</strong></div>{/if}
           </section>
@@ -387,7 +448,7 @@
             <div><h2>Business Information</h2><p class="muted">Tell us about the legal business and the products or services you provide.</p></div>
             <div class="field"><label for="company_name">Company Name *</label><input id="company_name" name="company_name" required/></div>
             {#if isFarmer}
-              <div class="farmer-category"><span>Business category is automatically set for small-scale farmers:</span><strong>Fresh Farm Produce</strong></div>
+              <div class="farmer-category"><span>Business category is automatically set for small-scale farmers:</span><strong>Small-Scale Farmers</strong></div>
             {:else}
               <div><div class="split"><span class="section-label">Business Categories * <small>(select up to 6)</small></span><span class="small muted">{selected.length}/6 selected</span></div><div class="category-grid">{#each businessCategories as [value, label]}<label class:selected={selected.includes(value)} class="category-option"><input type="checkbox" checked={selected.includes(value)} disabled={selected.length >= 6 && !selected.includes(value)} onchange={() => toggleCategory(value)}/>{label}</label>{/each}</div></div>
               {#if selected.includes('OTHER')}<div class="field"><label for="other_category_name">Please specify your business category *</label><input id="other_category_name" name="other_category_name" required placeholder="e.g. Event Management Services"/><small>Relevant supporting documents can be added in the Documents step.</small></div>{/if}
@@ -488,6 +549,10 @@
   .add-button { display: inline-flex; align-items: center; gap: 7px; width: max-content; padding: 0; text-decoration: none; font-weight: 700; }
   .password-rules { display: grid; gap: 4px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: #f7f9fb; color: var(--muted); font-size: .82rem; }
   .password-rules strong { color: #344154; margin-bottom: 3px; }
+  .email-check-alert { display: grid; gap: 8px; margin-top: 2px; }
+  .email-check-alert .btn { width: max-content; }
+  .verification-panel { display: grid; gap: 10px; }
+  .verification-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
   .password-rule { display: flex; align-items: center; gap: 8px; color: var(--muted); }
   .password-rule :global(svg) { color: #9aa5b2; }
   .password-rule.rule-met { color: var(--success); font-weight: 600; }

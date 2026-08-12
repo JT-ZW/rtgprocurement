@@ -11,6 +11,12 @@ This folder is the SvelteKit replacement for the Next.js and FastAPI application
 - Supabase database functions for audited privileged workflows
 - Optional Supabase Edge Functions for in-app and MailerSend email notifications
 
+Supplier account verification is sent by Supabase Auth. Configure custom SMTP in the
+Supabase project before testing with external email addresses; the default Supabase
+SMTP service is restricted to project team addresses and is heavily rate-limited. Keep
+email confirmation enabled and add `${PUBLIC_APP_URL}/auth/callback` to the Auth
+redirect URL allow-list.
+
 ## Local setup
 
 1. Copy `.env.example` to `.env`.

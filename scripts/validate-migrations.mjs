@@ -23,11 +23,25 @@ const expected = [
   '067_document_upload_size_limit.sql',
   '068_encrypted_supplier_fields.sql',
   '069_compliance_job.sql',
+  '070_preferred_certifications_and_custom_documents.sql',
+  '071_registration_drafts.sql',
+  '072_function_privileges_hardening.sql',
   '073_price_benchmarking.sql',
   '074_price_benchmark_workflows.sql',
   '075_price_benchmark_public_access_hardening.sql',
-  '076_internal_function_execute_hardening.sql'
+  '076_internal_function_execute_hardening.sql',
+  '077_add_final_business_category_values.sql',
+  '078_final_business_categories.sql'
 ];
+
+// These migrations intentionally run outside an explicit transaction because
+// they contain ALTER TYPE ... ADD VALUE or independent DDL statements.
+const nonTransactional = new Set([
+  '070_preferred_certifications_and_custom_documents.sql',
+  '071_registration_drafts.sql',
+  '072_function_privileges_hardening.sql',
+  '077_add_final_business_category_values.sql'
+]);
 
 const failures = [];
 const contents = new Map();
@@ -40,11 +54,13 @@ for (const name of expected) {
 
   const sql = await readFile(join(migrationsDirectory, name), 'utf8');
   contents.set(name, sql);
-  if (!/^\s*(?:--[^\n]*\n)*\s*BEGIN;/i.test(sql)) {
-    failures.push(`${name} must start in a transaction`);
-  }
-  if (!/COMMIT;\s*$/i.test(sql)) {
-    failures.push(`${name} must end with COMMIT;`);
+  if (!nonTransactional.has(name)) {
+    if (!/^\s*(?:--[^\n]*\n)*\s*BEGIN;/i.test(sql)) {
+      failures.push(`${name} must start in a transaction`);
+    }
+    if (!/COMMIT;\s*$/i.test(sql)) {
+      failures.push(`${name} must end with COMMIT;`);
+    }
   }
 }
 
@@ -124,6 +140,28 @@ requireSql('076_internal_function_execute_hardening.sql', [
   'REVOKE EXECUTE ON FUNCTION public.current_admin_role() FROM PUBLIC, anon, authenticated',
   'REVOKE EXECUTE ON FUNCTION public.has_admin_role(TEXT[]) FROM PUBLIC, anon, authenticated',
   'REVOKE EXECUTE ON FUNCTION public.supplier_requirements_complete_baas(UUID) FROM PUBLIC, anon, authenticated'
+]);
+requireSql('070_preferred_certifications_and_custom_documents.sql', [
+  'PREFERRED_CERTIFICATION',
+  'add_supplier_custom_document_baas'
+]);
+requireSql('071_registration_drafts.sql', [
+  'supplier_registration_drafts',
+  'auth_user_id'
+]);
+requireSql('072_function_privileges_hardening.sql', [
+  'REVOKE EXECUTE',
+  'GRANT EXECUTE'
+]);
+requireSql('077_add_final_business_category_values.sql', [
+  "ALTER TYPE public.business_category ADD VALUE IF NOT EXISTS 'SMALL_SCALE_FARMERS'",
+  "ALTER TYPE public.business_category ADD VALUE IF NOT EXISTS 'INSURANCE_FINANCIAL_SERVICES'"
+]);
+requireSql('078_final_business_categories.sql', [
+  'Final RTG business-category schedule',
+  'SMALL_SCALE_FARMERS',
+  'Carry the existing certification schedule forward',
+  'PREFERRED_CERTIFICATION'
 ]);
 
 if (failures.length > 0) {
