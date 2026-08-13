@@ -3,7 +3,7 @@ import { isEmail } from '$lib/server/validation';
 import { getTrustedAppOrigin } from '$lib/server/app-origin';
 
 export const actions = {
-  default: async ({ request, locals }) => {
+  login: async ({ request, locals }) => {
     const form = await request.formData();
     const email = String(form.get('email') || '').trim().toLowerCase();
     const password = String(form.get('password') || '');

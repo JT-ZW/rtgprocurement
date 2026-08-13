@@ -2,7 +2,7 @@ import { getServiceSupabaseConfig } from '$lib/server/supabase-config';
 import { createClient } from '@supabase/supabase-js';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { ADMIN_ROLES, isEmail, passwordPolicyError } from '$lib/server/validation';
-import { businessCategories } from '$lib/constants';
+import { businessCategories, hotelProperties } from '$lib/constants';
 import { getTrustedAppOrigin } from '$lib/server/app-origin';
 
 async function requireAdmin(locals: App.Locals) {
@@ -88,8 +88,39 @@ export const load = async ({ locals, params }) => {
     if (section === 'suspended') query = query.eq('status', 'SUSPENDED');
     const { data, error: queryError } = await query;
     if (queryError) throw error(500, queryError.message);
-    if (section === 'sustainability') {
-      const approved = (data || []).filter((supplier: any) => supplier.status === 'APPROVED');
+    let supplierRows = data || [];
+    if (section === 'users/vendors') {
+      const { url: serviceUrl, serviceRoleKey } = getServiceSupabaseConfig();
+      const service = createClient(serviceUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
+      const linkedVendorIds = new Set(supplierRows.map((supplier: any) => supplier.auth_user_id).filter(Boolean));
+      const authVendors: any[] = [];
+      for (let page = 1; page <= 100; page += 1) {
+        const { data: authPage, error: authError } = await service.auth.admin.listUsers({ page, perPage: 1000 });
+        if (authError) throw error(500, authError.message);
+        for (const user of authPage.users || []) {
+          if (user.user_metadata?.role === 'VENDOR' && !linkedVendorIds.has(user.id)) {
+            authVendors.push({
+              id: null,
+              auth_user_id: user.id,
+              company_name: 'Registration not started',
+              business_category: null,
+              email: user.email || '',
+              city: null,
+              country: null,
+              status: 'INCOMPLETE',
+              created_at: user.created_at,
+              account_only: true
+            });
+          }
+        }
+        if (!authPage.nextPage) break;
+      }
+      supplierRows = [...supplierRows, ...authVendors].sort((a: any, b: any) =>
+        new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+      );
+    }
+    if (section === 'sustainability' || section === 'reports') {
+      const approved = supplierRows.filter((supplier: any) => supplier.status === 'APPROVED');
       const approvedIds = approved.map((supplier: any) => supplier.id);
       const [{ data: people }, { data: sustainabilityDocuments }, { data: requirementGroups }, { data: requirementOptions }] = await Promise.all([
         approvedIds.length ? db.from('supplier_key_persons').select('supplier_id,gender,date_of_birth').in('supplier_id', approvedIds) : Promise.resolve({ data: [] as any[] }),
@@ -127,8 +158,8 @@ export const load = async ({ locals, params }) => {
         return { document_type: option.document_type, label: option.label, category: group.category, categoryLabel: group.label, requirement_level: group.requirement_level, is_mandatory: group.is_mandatory, total: categorySuppliers.length, submitted: submitted.length, verified: verified.length, missing: Math.max(0, categorySuppliers.length - submitted.length), coverage: categorySuppliers.length ? Math.round((verified.length / categorySuppliers.length) * 1000) / 10 : 0, suppliers: submitted.map((supplier: any) => ({ id: supplier.id, company_name: supplier.company_name, country: supplier.country })) };
       }));
       const evidenceSuppliers = enriched.filter((supplier: any) => supplier.documents.some((document: any) => document.document_type && (document.verification_status === 'VERIFIED' || document.verification_status === 'PENDING'))).length;
-      payload = { suppliers: data || [], sustainability: { suppliers: enriched, total: enriched.length, local: enriched.filter((s: any) => s.country === 'Zimbabwe').length, womenOwned: enriched.filter((s: any) => s.women_owned).length, youthOwned: enriched.filter((s: any) => s.youth_owned).length, farmers: enriched.filter((s: any) => s.is_small_scale_farmer).length, directors: enriched.reduce((sum: number, s: any) => sum + s.director_count, 0), femaleDirectors: enriched.reduce((sum: number, s: any) => sum + s.female_directors, 0), youthDirectors: enriched.reduce((sum: number, s: any) => sum + s.youth_directors, 0), categories: [...categories.entries()].sort((a, b) => b[1] - a[1]), sizes: [...sizes.entries()], evidenceSuppliers, evidenceDocuments: (sustainabilityDocuments || []).length, verifiedEvidenceDocuments: (sustainabilityDocuments || []).filter((document: any) => document.verification_status === 'VERIFIED').length, categoryEvidence, certificationEvidence } };
-    } else payload = { suppliers: data || [] };
+      payload = { suppliers: supplierRows, sustainability: { suppliers: enriched, total: enriched.length, local: enriched.filter((s: any) => s.country === 'Zimbabwe').length, womenOwned: enriched.filter((s: any) => s.women_owned).length, youthOwned: enriched.filter((s: any) => s.youth_owned).length, farmers: enriched.filter((s: any) => s.is_small_scale_farmer).length, directors: enriched.reduce((sum: number, s: any) => sum + s.director_count, 0), femaleDirectors: enriched.reduce((sum: number, s: any) => sum + s.female_directors, 0), youthDirectors: enriched.reduce((sum: number, s: any) => sum + s.youth_directors, 0), categories: [...categories.entries()].sort((a, b) => b[1] - a[1]), sizes: [...sizes.entries()], evidenceSuppliers, evidenceDocuments: (sustainabilityDocuments || []).length, verifiedEvidenceDocuments: (sustainabilityDocuments || []).filter((document: any) => document.verification_status === 'VERIFIED').length, categoryEvidence, certificationEvidence } };
+    } else payload = { suppliers: supplierRows };
   } else if (section === 'expiry') {
     const { data } = await db.from('documents')
       .select('*,suppliers(id,company_name,email,status)')
@@ -174,6 +205,34 @@ const medianNumber = (values: number[]) => {
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 };
+
+const hotelByName: Map<string, { name: string; location: string }> = new Map(hotelProperties.map(([name, location]) => [name, { name, location }]));
+
+function parseCsvRows(input: string) {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let index = 0; index < input.length; index += 1) {
+    const character = input[index];
+    if (character === '"' && input[index + 1] === '"' && quoted) { cell += '"'; index += 1; continue; }
+    if (character === '"') { quoted = !quoted; continue; }
+    if (character === ',' && !quoted) { row.push(cell.trim()); cell = ''; continue; }
+    if ((character === '\n' || character === '\r') && !quoted) {
+      if (character === '\r' && input[index + 1] === '\n') index += 1;
+      row.push(cell.trim()); cell = '';
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      continue;
+    }
+    cell += character;
+  }
+  row.push(cell.trim());
+  if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
+const normalizedHeader = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
 export const actions = {
   runComplianceCheck: async ({ locals }) => {
@@ -221,23 +280,32 @@ export const actions = {
     const form = await request.formData();
     const itemId = value(form, 'item_id');
     const supplierId = value(form, 'supplier_id') || null;
-    const supplierName = value(form, 'supplier_name');
-    const supplierRegion = value(form, 'supplier_region');
-    const destinationProperty = value(form, 'destination_property') || null;
-    const quotedAmount = Number(value(form, 'quoted_amount'));
-    const quotedQuantity = Number(value(form, 'quoted_quantity'));
-    const quotedUom = value(form, 'quoted_uom');
-    const conversionFactor = Number(value(form, 'conversion_factor') || '1');
+    const manuallyEnteredSupplierName = value(form, 'supplier_name');
+    const hotelName = value(form, 'hotel_name') || value(form, 'destination_property');
+    const hotel = hotelByName.get(hotelName);
+    const quotedAmount = Number(value(form, 'standard_unit_price') || value(form, 'quoted_amount'));
     const currency = value(form, 'currency') || 'USD';
     const quoteDate = value(form, 'quote_date') || null;
     const validUntil = value(form, 'valid_until') || null;
     const taxIncluded = form.get('tax_included') === 'on';
     const deliveryIncluded = form.get('delivery_included') === 'on';
     const notes = value(form, 'notes') || null;
-    if (!itemId || !supplierName || !supplierRegion || !quotedUom) return fail(400, { message: 'Item, supplier, region, amount, quantity, and units are required.' });
-    if (!Number.isFinite(quotedAmount) || quotedAmount <= 0) return fail(400, { message: 'Quoted amount must be greater than zero.' });
-    if (!Number.isFinite(quotedQuantity) || quotedQuantity <= 0) return fail(400, { message: 'Quoted quantity must be greater than zero.' });
-    if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) return fail(400, { message: 'Conversion factor must be greater than zero.' });
+    if (!itemId || !hotel) return fail(400, { message: 'Select a catalogue item and one of the registered RTG hotels.' });
+    const { data: item, error: itemError } = await locals.supabase.from('price_benchmark_items').select('id,standard_uom,is_active').eq('id', itemId).maybeSingle();
+    if (itemError || !item?.is_active) return fail(400, { message: 'Select an active catalogue item.' });
+    let supplierName = manuallyEnteredSupplierName;
+    if (supplierId) {
+      const { data: supplier, error: supplierError } = await locals.supabase.from('suppliers').select('id,company_name').eq('id', supplierId).maybeSingle();
+      if (supplierError || !supplier) return fail(400, { message: 'Select a registered supplier or enter a supplier name.' });
+      supplierName = supplier.company_name;
+    }
+    if (!supplierName) return fail(400, { message: 'Select a registered supplier or enter a supplier name.' });
+    const supplierRegion = hotel.location;
+    const destinationProperty = hotel.name;
+    const quotedQuantity = 1;
+    const quotedUom = item.standard_uom;
+    const conversionFactor = 1;
+    if (!Number.isFinite(quotedAmount) || quotedAmount <= 0) return fail(400, { message: 'Standard unit price must be greater than zero.' });
     if (!['USD', 'ZIG', 'ZAR'].includes(currency)) return fail(400, { message: 'Select a supported currency.' });
     const { error: rpcError } = await locals.supabase.rpc('record_price_benchmark_observation_baas', {
       p_item_id: itemId, p_supplier_id: supplierId, p_supplier_name: supplierName,
@@ -286,32 +354,68 @@ export const actions = {
     if (file.size > 20 * 1024 * 1024) return fail(400, { message: 'Quotation documents must be 20 MB or smaller.' });
     const allowedTypes = new Set(['application/pdf', 'text/csv', 'application/csv', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/jpeg', 'image/png']);
     if (file.type && !allowedTypes.has(file.type)) return fail(400, { message: 'Use PDF, CSV, Excel, JPG, or PNG quotation documents.' });
-    const itemIds = form.getAll('line_item_id').map((entry) => String(entry).trim());
-    const rawItemNames = form.getAll('line_item_name').map((entry) => String(entry).trim());
-    const supplierIds = form.getAll('line_supplier_id').map((entry) => String(entry).trim());
-    const supplierNames = form.getAll('line_supplier_name').map((entry) => String(entry).trim());
-    const supplierRegions = form.getAll('line_supplier_region').map((entry) => String(entry).trim());
-    const destinationProperties = form.getAll('line_destination_property').map((entry) => String(entry).trim());
-    const quotedAmounts = form.getAll('line_quoted_amount').map((entry) => String(entry).trim());
-    const quotedQuantities = form.getAll('line_quoted_quantity').map((entry) => String(entry).trim());
-    const quotedUoms = form.getAll('line_quoted_uom').map((entry) => String(entry).trim());
-    const conversionFactors = form.getAll('line_conversion_factor').map((entry) => String(entry).trim());
-    const currencies = form.getAll('line_currency').map((entry) => String(entry).trim());
-    const quoteDates = form.getAll('line_quote_date').map((entry) => String(entry).trim());
-    const validUntilDates = form.getAll('line_valid_until').map((entry) => String(entry).trim());
-    const taxFlags = form.getAll('line_tax_included').map((entry) => String(entry));
-    const deliveryFlags = form.getAll('line_delivery_included').map((entry) => String(entry));
-    const rowCount = Math.max(itemIds.length, supplierNames.length, quotedAmounts.length);
-    if (!rowCount || rowCount > 100) return fail(400, { message: 'Add between 1 and 100 quotation line items.' });
-
+    let itemIds = form.getAll('line_item_id').map((entry) => String(entry).trim());
+    let rawItemNames = form.getAll('line_item_name').map((entry) => String(entry).trim());
+    let supplierIds = form.getAll('line_supplier_id').map((entry) => String(entry).trim());
+    let supplierNames = form.getAll('line_supplier_name').map((entry) => String(entry).trim());
+    let supplierRegions = form.getAll('line_supplier_region').map((entry) => String(entry).trim());
+    let destinationProperties = form.getAll('line_hotel_name').map((entry) => String(entry).trim());
+    if (!destinationProperties.length) destinationProperties = form.getAll('line_destination_property').map((entry) => String(entry).trim());
+    let quotedAmounts = form.getAll('line_quoted_amount').map((entry) => String(entry).trim());
+    let quotedQuantities = form.getAll('line_quoted_quantity').map((entry) => String(entry).trim());
+    let quotedUoms = form.getAll('line_quoted_uom').map((entry) => String(entry).trim());
+    let conversionFactors = form.getAll('line_conversion_factor').map((entry) => String(entry).trim());
+    let currencies = form.getAll('line_currency').map((entry) => String(entry).trim());
+    let quoteDates = form.getAll('line_quote_date').map((entry) => String(entry).trim());
+    let validUntilDates = form.getAll('line_valid_until').map((entry) => String(entry).trim());
+    let taxFlags = form.getAll('line_tax_included').map((entry) => String(entry));
+    let deliveryFlags = form.getAll('line_delivery_included').map((entry) => String(entry));
     const { url, serviceRoleKey } = getServiceSupabaseConfig();
     const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
     const selectedItemIds = itemIds.filter(Boolean);
-    const { data: catalogueItems, error: catalogueError } = selectedItemIds.length
-      ? await service.from('price_benchmark_items').select('id,standard_uom').in('id', selectedItemIds).eq('is_active', true)
-      : { data: [], error: null };
+    let catalogueQuery = service.from('price_benchmark_items').select('id,item_code,item_name,standard_uom').eq('is_active', true).order('item_name').limit(2000);
+    if (selectedItemIds.length) catalogueQuery = catalogueQuery.in('id', selectedItemIds);
+    const { data: catalogueItems, error: catalogueError } = await catalogueQuery;
     if (catalogueError) return fail(500, { message: catalogueError.message });
     const itemMap = new Map((catalogueItems || []).map((item: any) => [item.id, item]));
+
+    // CSV quotations can be staged without hand-entering every line. The
+    // header names are intentionally forgiving so supplier templates can use
+    // item/product, price/unit price, and similar labels.
+    if (!itemIds.length || !quotedAmounts.length) {
+      const autoHotel = hotelByName.get(value(form, 'quote_hotel_name'));
+      const autoSupplierId = value(form, 'quote_supplier_id') || '';
+      const autoSupplierName = value(form, 'quote_supplier_name');
+      const isCsv = /\.(csv|tsv)$/i.test(file.name) || ['text/csv', 'application/csv'].includes(file.type);
+      if (!isCsv) return fail(400, { message: 'Automatic quotation extraction currently supports CSV/TSV files. For PDF or image quotes, add the reviewed line items manually.' });
+      if (!autoHotel) return fail(400, { message: 'Select the RTG hotel represented by this quotation.' });
+      const csvRows = parseCsvRows(await file.text());
+      if (csvRows.length < 2) return fail(400, { message: 'The CSV quotation must contain a header row and at least one item row.' });
+      const headers = csvRows[0].map(normalizedHeader);
+      const indexOf = (...names: string[]) => names.map((name) => headers.indexOf(name)).find((index) => index >= 0) ?? -1;
+      const itemIndex = indexOf('item_code', 'product_code', 'item', 'product', 'item_name', 'product_name');
+      const priceIndex = indexOf('standard_unit_price', 'unit_price', 'price', 'amount', 'quoted_amount');
+      if (itemIndex < 0 || priceIndex < 0) return fail(400, { message: 'CSV needs item/product and unit price columns. Example: item_code,unit_price.' });
+      const supplierIndex = indexOf('supplier', 'supplier_name', 'vendor', 'vendor_name');
+      const quantityIndex = indexOf('quantity', 'quoted_quantity');
+      const uomIndex = indexOf('unit', 'uom', 'quoted_uom');
+      const currencyIndex = indexOf('currency');
+      const dateIndex = indexOf('quote_date', 'date', 'observation_date');
+      const autoSupplier = autoSupplierId ? await service.from('suppliers').select('id,company_name').eq('id', autoSupplierId).maybeSingle() : { data: null, error: null };
+      if (autoSupplier.error || (autoSupplierId && !autoSupplier.data)) return fail(400, { message: 'The selected registered supplier could not be found.' });
+      const fallbackSupplierName = autoSupplier.data?.company_name || autoSupplierName;
+      itemIds = []; rawItemNames = []; supplierIds = []; supplierNames = []; supplierRegions = []; destinationProperties = [];
+      quotedAmounts = []; quotedQuantities = []; quotedUoms = []; conversionFactors = []; currencies = []; quoteDates = []; validUntilDates = []; taxFlags = []; deliveryFlags = [];
+      for (const row of csvRows.slice(1)) {
+        const rawItem = row[itemIndex] || '';
+        const match = (catalogueItems || []).find((item: any) => item.item_code.toLowerCase() === rawItem.toLowerCase() || item.item_name.toLowerCase() === rawItem.toLowerCase());
+        itemIds.push(match?.id || ''); rawItemNames.push(rawItem); supplierIds.push(autoSupplier.data?.id || ''); supplierNames.push(row[supplierIndex] || fallbackSupplierName || ''); supplierRegions.push(autoHotel.location); destinationProperties.push(autoHotel.name); quotedAmounts.push(row[priceIndex] || ''); quotedQuantities.push(quantityIndex >= 0 ? row[quantityIndex] || '1' : '1'); quotedUoms.push(uomIndex >= 0 ? row[uomIndex] || match?.standard_uom || '' : match?.standard_uom || ''); conversionFactors.push('1'); currencies.push(currencyIndex >= 0 ? row[currencyIndex] || value(form, 'quote_currency') || 'USD' : value(form, 'quote_currency') || 'USD'); quoteDates.push(dateIndex >= 0 ? row[dateIndex] || value(form, 'quote_date') : value(form, 'quote_date')); validUntilDates.push(''); taxFlags.push('false'); deliveryFlags.push('false');
+      }
+      const { data: autoItems } = await service.from('price_benchmark_items').select('id,item_code,item_name,standard_uom').in('id', itemIds.filter(Boolean)).eq('is_active', true);
+      for (const item of autoItems || []) itemMap.set(item.id, item);
+    }
+    const rowCount = Math.max(itemIds.length, supplierNames.length, quotedAmounts.length);
+    if (!rowCount || rowCount > 100) return fail(400, { message: 'Add between 1 and 100 quotation line items.' });
     const { data: existingObservations } = await service.from('price_benchmark_observations').select('item_id,supplier_name,quote_date,normalized_price,currency').eq('status', 'ACTIVE').limit(5000);
     const fileName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(-180) || 'quotation';
     const batchId = crypto.randomUUID();
@@ -324,13 +428,15 @@ export const actions = {
     const lineRows = Array.from({ length: rowCount }, (_, index) => {
       const item = itemMap.get(itemIds[index]);
       const supplierName = supplierNames[index] || '';
-      const supplierRegion = supplierRegions[index] || '';
+      const hotel = hotelByName.get(destinationProperties[index]);
+      const supplierRegion = hotel?.location || supplierRegions[index] || '';
       const currency = currencies[index] || '';
       const amount = Number(quotedAmounts[index]);
       const quantity = Number(quotedQuantities[index]);
       const factor = Number(conversionFactors[index] || '1');
       const messages: string[] = [];
       if (!item) messages.push('Select an active catalogue item.');
+      if (!hotel) messages.push('Select one of the registered RTG hotels.');
       if (supplierName.length < 2) messages.push('Supplier name is required.');
       if (supplierRegion.length < 2) messages.push('Supplier region is required.');
       if (!Number.isFinite(amount) || amount <= 0) messages.push('Quoted amount must be greater than zero.');

@@ -35,7 +35,7 @@
     <div class="cluster small"><CheckCircle2 size={18}/> Secure supplier access</div>
   </section>
   <main class="auth-panel">
-    <form class="auth-form stack" method="POST" onsubmit={() => localStorage.setItem('rtg:last-authenticated-activity', String(Date.now()))} use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }}>
+    <form class="auth-form stack" method="POST" action="?/login" onsubmit={() => localStorage.setItem('rtg:last-authenticated-activity', String(Date.now()))} use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }}>
       <div class="auth-heading">
         <div class="brand-mark"><LockKeyhole size={20}/></div>
         <h2 style="margin-top:18px">Welcome back</h2>

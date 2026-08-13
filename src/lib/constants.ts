@@ -51,6 +51,16 @@ export const businessCategories = [
   ['OTHER', 'Other (please specify)']
 ] as const;
 
+export const hotelProperties = [
+  ['The Rainbow Towers Hotel (Harare)', 'Harare'],
+  ['New Ambassador Hotel (Harare)', 'Harare'],
+  ['Montclair Resort and Conference Centre (Nyanga)', 'Nyanga'],
+  ['Bulawayo Rainbow Hotel (Bulawayo)', 'Bulawayo'],
+  ['Kadoma Rainbow Hotel (Kadoma)', 'Kadoma'],
+  ["A'Zambezi River Lodge (Vic Falls)", 'Vic Falls'],
+  ['Victoria Falls Rainbow Hotel (Victoria Falls)', 'Victoria Falls']
+] as const;
+
 /** Complete ISO-3166 country/territory names for every country selector. */
 export const countries: string[] = (() => {
   // ISO-3166 alpha-2 codes are kept here rather than relying on a browser's

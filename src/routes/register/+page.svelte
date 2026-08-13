@@ -1,6 +1,6 @@
 <script lang="ts">
   import { deserialize, enhance } from '$app/forms';
-  import { invalidateAll } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { onMount, tick } from 'svelte';
   import { businessCategories, countries, statusLabel } from '$lib/constants';
@@ -8,7 +8,7 @@
   import UploadDropzone from '$lib/components/UploadDropzone.svelte';
   import { getSupabase } from '$lib/supabase';
   import type { DocumentRequirementGroup, DocumentRequirementOption } from '$lib/types';
-  import { ArrowLeft, ArrowRight, Check, CheckCircle2, Eye, EyeOff, FileText, LockKeyhole, Plus, Trash2, Upload, X } from '@lucide/svelte';
+  import { ArrowLeft, ArrowRight, Check, CheckCircle2, Eye, EyeOff, FileText, LockKeyhole, LogOut, Plus, Trash2, Upload, X } from '@lucide/svelte';
 
   type Director = { full_name: string; gender: string; date_of_birth: string };
   type Reference = {
@@ -75,6 +75,11 @@
   let showPassword = $state(false);
   let showConfirmPassword = $state(false);
   let missingFields = $state<string[]>([]);
+
+  async function logout() {
+    await db.auth.signOut({ scope: 'local' });
+    await goto('/vendor/login', { replaceState: true, invalidateAll: true });
+  }
 
   const requirements = $derived((data.requirements || []) as DocumentRequirementGroup[]);
   const statutoryRequirements = $derived(requirements.filter((group) => group.scope === 'STATUTORY'));
@@ -387,7 +392,7 @@
 <header class="registration-header">
   <div class="container split">
     <a href="/" class="brand"><img class="brand-logo" src="/RTG%20Logo.png" alt="RTG Logo"/><span>Supplier Registration</span></a>
-    <a href="/vendor/login" class="small">Already registered? Sign in</a>
+    {#if data.hasAccount}<button class="btn secondary sm" type="button" onclick={logout}><LogOut size={15}/> Sign out</button>{:else}<a href="/vendor/login" class="small">Already registered? Sign in</a>{/if}
   </div>
 </header>
 
