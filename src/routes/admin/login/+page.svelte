@@ -1,7 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { page } from '$app/state';
-  import { ShieldCheck, Eye, EyeOff } from '@lucide/svelte';
+  import { ShieldCheck, Eye, EyeOff, LoaderCircle } from '@lucide/svelte';
   let { form }: { form?: { message?: string; email?: string } } = $props();
   let submitting = $state(false);
   let showPassword = $state(false);
@@ -13,7 +13,17 @@
         ? 'That password reset session has expired. Request a new secure link.'
         : page.url.searchParams.get('recovery') === 'failed'
           ? 'That password reset link is invalid or has expired.'
-          : '');
+        : '');
+
+  function beginSignIn() {
+    if (submitting) return;
+    localStorage.setItem('rtg:last-authenticated-activity', String(Date.now()));
+    submitting = true;
+  }
+
+  function finishSignIn() {
+    submitting = false;
+  }
 </script>
 
 <svelte:head><title>Procurement Login | RTG</title></svelte:head>
@@ -28,7 +38,7 @@
     <div class="cluster small"><ShieldCheck size={18}/> Authorised personnel only</div>
   </section>
   <main class="auth-panel">
-    <form class="auth-form stack" method="POST" onsubmit={() => localStorage.setItem('rtg:last-authenticated-activity', String(Date.now()))} use:enhance={() => { submitting = true; return async ({ update }) => { await update(); submitting = false; }; }}>
+    <form class="auth-form stack" method="POST" use:enhance={() => { beginSignIn(); return async ({ update }) => { await update(); finishSignIn(); }; }}>
       <div>
         <div class="brand-mark"><ShieldCheck size={20}/></div>
         <h2 style="margin-top:18px">Administrator login</h2>
@@ -44,9 +54,22 @@
     </form>
   </main>
 </div>
+{#if submitting}
+  <div class="signin-backdrop" role="dialog" aria-modal="true" aria-labelledby="signin-title">
+    <section class="signin-modal">
+      <LoaderCircle size={29} class="spin" />
+      <h2 id="signin-title" aria-live="polite">Signing in…</h2>
+    </section>
+  </div>
+{/if}
 <style>
   .password-wrap { position: relative; }
   .password-wrap input { width: 100%; padding-right: 46px; }
   .password-toggle { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: 0; background: transparent; color: #687386; cursor: pointer; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 7px; }
   .password-toggle:hover { background: #edf3f7; color: var(--blue); }
+  .signin-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px; background: rgba(45, 31, 22, .48); backdrop-filter: blur(4px); }
+  .signin-modal { display: flex; align-items: center; justify-content: center; gap: 14px; width: min(300px, 100%); padding: 27px 30px; border: 1px solid rgba(214, 169, 94, .45); border-radius: 16px; color: #70421c; background: #fff; box-shadow: 0 24px 70px rgba(45, 31, 22, .22); }
+  .signin-modal h2 { margin: 0; color: var(--navy); font-size: 1.2rem; }
+  :global(.spin) { animation: signin-spin .9s linear infinite; }
+  @keyframes signin-spin { to { transform: rotate(360deg); } }
 </style>

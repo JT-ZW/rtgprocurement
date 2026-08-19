@@ -184,7 +184,7 @@ export const load = async ({ locals, params }) => {
     const [{ data: benchmarkItems, error: itemError }, { data: benchmarkObservations, error: observationError }, { data: benchmarkSuppliers, error: supplierError }, { data: benchmarkBatches, error: batchError }, { data: benchmarkUploadLines, error: lineError }] = await Promise.all([
       db.from('price_benchmark_items').select('id,item_code,item_name,category,specification,standard_uom,is_active,created_at').eq('is_active', true).order('item_name').limit(2000),
       db.from('price_benchmark_observations').select('id,item_id,supplier_id,supplier_name,supplier_region,destination_property,quoted_amount,quoted_quantity,quoted_uom,conversion_factor,standard_uom_snapshot,normalized_price,currency,quote_date,valid_until,tax_included,delivery_included,source_type,source_file_name,source_document_path,source_batch_id,notes,quality_flags,created_at,price_benchmark_items(id,item_code,item_name,category,standard_uom,specification)').eq('status', 'ACTIVE').order('quote_date', { ascending: false }).limit(5000),
-      db.from('suppliers').select('id,company_name,country,city').order('company_name').limit(2000),
+      db.from('suppliers').select('id,company_name,business_category,status,country,city').eq('status', 'APPROVED').order('company_name').limit(2000),
       db.from('price_benchmark_upload_batches').select('id,file_name,storage_path,content_type,file_size,status,uploaded_by,uploaded_at,published_at,rejection_reason').order('uploaded_at', { ascending: false }).limit(500),
       db.from('price_benchmark_upload_lines').select('id,batch_id,line_number,item_id,raw_item_name,supplier_id,supplier_name,supplier_region,destination_property,quoted_amount,quoted_quantity,quoted_uom,conversion_factor,normalized_price,currency,quote_date,valid_until,tax_included,delivery_included,validation_status,validation_messages,quality_flags,observation_id,price_benchmark_items(id,item_code,item_name,standard_uom)').order('created_at', { ascending: false }).limit(5000)
     ]);
@@ -291,12 +291,13 @@ export const actions = {
     const deliveryIncluded = form.get('delivery_included') === 'on';
     const notes = value(form, 'notes') || null;
     if (!itemId || !hotel) return fail(400, { message: 'Select a catalogue item and one of the registered RTG hotels.' });
-    const { data: item, error: itemError } = await locals.supabase.from('price_benchmark_items').select('id,standard_uom,is_active').eq('id', itemId).maybeSingle();
+    const { data: item, error: itemError } = await locals.supabase.from('price_benchmark_items').select('id,category,standard_uom,is_active').eq('id', itemId).maybeSingle();
     if (itemError || !item?.is_active) return fail(400, { message: 'Select an active catalogue item.' });
     let supplierName = manuallyEnteredSupplierName;
     if (supplierId) {
-      const { data: supplier, error: supplierError } = await locals.supabase.from('suppliers').select('id,company_name').eq('id', supplierId).maybeSingle();
-      if (supplierError || !supplier) return fail(400, { message: 'Select a registered supplier or enter a supplier name.' });
+      const { data: supplier, error: supplierError } = await locals.supabase.from('suppliers').select('id,company_name,business_category,status').eq('id', supplierId).maybeSingle();
+      if (supplierError || !supplier || supplier.status !== 'APPROVED') return fail(400, { message: 'Select an approved registered supplier or enter a supplier name.' });
+      if (supplier.business_category !== item.category) return fail(400, { message: 'The selected supplier is not registered in this product category.' });
       supplierName = supplier.company_name;
     }
     if (!supplierName) return fail(400, { message: 'Select a registered supplier or enter a supplier name.' });

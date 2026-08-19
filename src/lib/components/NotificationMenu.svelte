@@ -7,26 +7,26 @@
   let { recipientId, recipientType }: { recipientId?: string; recipientType: 'admin' | 'vendor' } = $props();
   let open = $state(false);
   let items = $state<any[]>([]);
-  const db = getSupabase();
+  const db = () => getSupabase();
   const unread = $derived(items.filter((item) => !item.is_read).length);
 
   async function load() {
     if (!recipientId) return;
     const types = recipientType === 'vendor' ? ['vendor', 'supplier'] : ['admin'];
-    const { data } = await db.from('notifications').select('*')
+    const { data } = await db().from('notifications').select('*')
       .eq('recipient_id', recipientId).in('recipient_type', types)
       .is('deleted_at', null).order('created_at', { ascending: false }).limit(30);
     items = data || [];
   }
   async function markAllRead() {
     if (!recipientId) return;
-    await db.from('notifications').update({ is_read: true, read_at: new Date().toISOString() })
+    await db().from('notifications').update({ is_read: true, read_at: new Date().toISOString() })
       .eq('recipient_id', recipientId).eq('is_read', false);
     items = items.map((item) => ({ ...item, is_read: true }));
   }
   async function openItem(item: any) {
     if (!item.is_read) {
-      await db.from('notifications').update({ is_read: true, read_at: new Date().toISOString() }).eq('id', item.id);
+      await db().from('notifications').update({ is_read: true, read_at: new Date().toISOString() }).eq('id', item.id);
       item.is_read = true;
       items = [...items];
     }

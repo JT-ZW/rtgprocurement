@@ -19,7 +19,7 @@
   let selectedThread = $state<any>(null);
   let messageText = $state('');
   let newSubject = $state('');
-  const db = getSupabase();
+  const db = () => getSupabase();
   const quickLinks = [
     { href: '/vendor/profile', icon: UserRound, label: 'Company profile' },
     { href: '/vendor/documents', icon: FileText, label: 'Documents' },
@@ -51,38 +51,38 @@
     uploading = documentType;
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const path = `${data.supplier.id}/${documentType}/${crypto.randomUUID()}-${safeName}`;
-    const { error: uploadError } = await db.storage.from('supplier-documents').upload(path, file, { contentType, upsert: false });
+    const { error: uploadError } = await db().storage.from('supplier-documents').upload(path, file, { contentType, upsert: false });
     if (uploadError) { uploading = ''; return alert(uploadError.message); }
-    const { error } = await db.rpc('replace_supplier_document_baas', {
+    const { error } = await db().rpc('replace_supplier_document_baas', {
       p_document_type: documentType, p_s3_key: path, p_file_name: file.name,
       p_file_size: file.size, p_content_type: contentType, p_expiry_date: expiryDate || null
     });
     uploading = '';
     if (error) {
-      await db.storage.from('supplier-documents').remove([path]);
+      await db().storage.from('supplier-documents').remove([path]);
       alert(error.message);
     } else { documentType = ''; expiryDate = ''; if (fileInput) fileInput.value = ''; await invalidateAll(); }
   }
   async function viewDocument(document: any) {
-    const { data: signed, error } = await db.storage.from('supplier-documents').createSignedUrl(document.s3_key, 300);
+    const { data: signed, error } = await db().storage.from('supplier-documents').createSignedUrl(document.s3_key, 300);
     if (error) alert(error.message); else window.open(signed.signedUrl, '_blank', 'noopener');
   }
   async function deleteDocument(document: any) {
     if (!confirm(`Delete ${document.file_name}?`)) return;
-    const { data: objectPath, error } = await db.rpc('delete_supplier_document_baas', { p_document_id: document.id });
-    if (!error && objectPath) await db.storage.from('supplier-documents').remove([String(objectPath)]);
+    const { data: objectPath, error } = await db().rpc('delete_supplier_document_baas', { p_document_id: document.id });
+    if (!error && objectPath) await db().storage.from('supplier-documents').remove([String(objectPath)]);
     if (error) alert(error.message); else await invalidateAll();
   }
   async function createThread() {
     if (!newSubject.trim()) return;
-    const { data: thread, error } = await db.from('message_threads').insert({
+    const { data: thread, error } = await db().from('message_threads').insert({
       supplier_id: data.supplier.id, subject: newSubject.trim(), priority: 'normal', is_archived: false
     }).select().single();
     if (error) alert(error.message); else { newSubject = ''; selectedThread = thread; await invalidateAll(); }
   }
   async function sendMessage() {
     if (!selectedThread || !messageText.trim()) return;
-    const { error } = await db.from('messages').insert({
+    const { error } = await db().from('messages').insert({
       thread_id: selectedThread.id, message_text: messageText.trim(), sender_type: 'vendor',
       sender_id: data.supplier.id, sender_name: data.supplier.contact_person_name,
       read_by_vendor: true, read_by_admin: false

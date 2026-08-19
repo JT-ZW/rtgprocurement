@@ -23,7 +23,7 @@
   };
 
   let { form, data }: { form?: { message?: string; stage?: string; success?: boolean; verificationPending?: boolean; verificationSent?: boolean; accountExists?: boolean; email?: string; emailCheck?: string }; data: PageData } = $props();
-  const db = getSupabase();
+  const db = () => getSupabase();
   const draftKey = $derived(`rtg-supplier-registration-draft-v3:${data.accountId || 'anonymous'}`);
   const stepLabels = ['Account', 'Business & Location', 'Details', 'Documents'];
   const provincesByCountry: Record<string, string[]> = {
@@ -77,7 +77,7 @@
   let missingFields = $state<string[]>([]);
 
   async function logout() {
-    await db.auth.signOut({ scope: 'local' });
+    await db().auth.signOut({ scope: 'local' });
     await goto('/vendor/login', { replaceState: true, invalidateAll: true });
   }
 
@@ -347,10 +347,10 @@
     uploadingGroup = code;
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const path = `${data.supplier.id}/${code}/${crypto.randomUUID()}-${safeName}`;
-    const { error: storageError } = await db.storage.from('supplier-documents').upload(path, file, { contentType, upsert: false });
+    const { error: storageError } = await db().storage.from('supplier-documents').upload(path, file, { contentType, upsert: false });
     if (storageError) { uploadingGroup = ''; return alert(storageError.message); }
-    const { error } = await db.rpc('add_supplier_custom_document_baas', { p_document_type: code, p_document_label: label, p_s3_key: path, p_file_name: file.name, p_file_size: file.size, p_content_type: contentType });
-    if (error) { await db.storage.from('supplier-documents').remove([path]); alert(error.message); }
+    const { error } = await db().rpc('add_supplier_custom_document_baas', { p_document_type: code, p_document_label: label, p_s3_key: path, p_file_name: file.name, p_file_size: file.size, p_content_type: contentType });
+    if (error) { await db().storage.from('supplier-documents').remove([path]); alert(error.message); }
     else { documentFiles[code] = null; otherDocumentNames[code] = ''; await invalidateAll(); }
     uploadingGroup = '';
   }
@@ -364,13 +364,13 @@
     uploadingGroup = code;
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const path = `${data.supplier.id}/${option.document_type}/${crypto.randomUUID()}-${safeName}`;
-    const { error: storageError } = await db.storage.from('supplier-documents').upload(path, file, { contentType, upsert: false });
+    const { error: storageError } = await db().storage.from('supplier-documents').upload(path, file, { contentType, upsert: false });
     if (storageError) { uploadingGroup = ''; return alert(storageError.message); }
-    const { error } = await db.rpc('replace_supplier_document_baas', {
+    const { error } = await db().rpc('replace_supplier_document_baas', {
       p_document_type: option.document_type, p_s3_key: path, p_file_name: file.name,
       p_file_size: file.size, p_content_type: contentType, p_expiry_date: expiryDate || null
     });
-    if (error) { await db.storage.from('supplier-documents').remove([path]); alert(error.message); }
+    if (error) { await db().storage.from('supplier-documents').remove([path]); alert(error.message); }
     else { documentFiles[code] = null; expiryDates[code] = ''; await invalidateAll(); }
     uploadingGroup = '';
   }

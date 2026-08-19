@@ -1,11 +1,14 @@
 <script lang="ts">
   import { dev } from '$app/environment';
   import { injectAnalytics } from '@vercel/analytics/sveltekit';
+  import { onMount } from 'svelte';
   import '../app.css';
   import SessionTimeout from '$lib/components/SessionTimeout.svelte';
   let { children } = $props();
 
-  injectAnalytics({ mode: dev ? 'development' : 'production' });
+  onMount(() => {
+    if (!dev) injectAnalytics({ mode: 'production' });
+  });
 </script>
 
 <svelte:head>

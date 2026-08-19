@@ -57,10 +57,16 @@ export const handle: Handle = async ({ event, resolve }) => {
     }
   });
 
-  event.locals.safeGetSession = async () => {
-    const { data: { user }, error } = await event.locals.supabase.auth.getUser();
-    if (error || !user) return { session: null, user: null };
-    return { session: null, user };
+  // A request can run both the root layout load and a protected page load.
+  // Share the auth lookup between them instead of contacting Supabase twice.
+  let sessionPromise: ReturnType<App.Locals['safeGetSession']> | undefined;
+  event.locals.safeGetSession = () => {
+    sessionPromise ??= (async () => {
+      const { data: { user }, error } = await event.locals.supabase.auth.getUser();
+      if (error || !user) return { session: null, user: null };
+      return { session: null, user };
+    })();
+    return sessionPromise;
   };
 
   const response = await resolve(event, {
@@ -74,7 +80,7 @@ export const handle: Handle = async ({ event, resolve }) => {
   response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
   response.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
   response.headers.set('Cross-Origin-Resource-Policy', 'same-origin');
-  response.headers.set('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}; connect-src 'self' ${url} ${url.replace('https://', 'wss://')}`);
+  response.headers.set('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : " https://va.vercel-scripts.com"}; connect-src 'self' ${url} ${url.replace('https://', 'wss://')} https://vitals.vercel-insights.com`);
   if (event.url.protocol === 'https:') response.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   if (isSensitivePath(event.url.pathname)) response.headers.set('Cache-Control', 'private, no-store, max-age=0');
   return response;
