@@ -7,6 +7,8 @@
     "dev": "vite dev",
     "build": "vite build",
     "preview": "vite preview",
+    "seed:price-demo": "node scripts/price-tracking-demo.mjs seed",
+    "clear:price-demo": "node scripts/price-tracking-demo.mjs clear",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:registration-db": "node scripts/check-registration-schema.mjs",
     "validate:migrations": "node scripts/validate-migrations.mjs",

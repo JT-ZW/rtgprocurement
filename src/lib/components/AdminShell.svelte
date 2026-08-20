@@ -73,7 +73,7 @@
       {/each}{/if}
       <button class="nav-group" class:expanded={procurementOpen} onclick={() => procurementOpen = !procurementOpen} aria-expanded={procurementOpen}><span><ClipboardList size={17}/> Price Tracking</span>{#if procurementOpen}<ChevronDown size={16}/>{:else}<ChevronRight size={16}/>{/if}</button>
       {#if procurementOpen}{#each procurementLinks as [href, label, Icon]}
-        <a class="sub-link" class:active={page.url.pathname === href} {href} onclick={() => menuOpen = false}><Icon/><span>{label}</span>{#if href === '/admin/price-tracking'}<em>New</em>{/if}</a>
+        <a class="sub-link" class:active={page.url.pathname === href} {href} onclick={() => menuOpen = false}><Icon/><span>{label}</span></a>
       {/each}{/if}
       {#if ['SYSTEM_ADMIN','PROCUREMENT_MANAGER'].includes(profile?.role)}
         <button class="nav-group" class:expanded={usersOpen} onclick={() => usersOpen = !usersOpen} aria-expanded={usersOpen}><span><UserCog size={17}/> User management</span>{#if usersOpen}<ChevronDown size={16}/>{:else}<ChevronRight size={16}/>{/if}</button>

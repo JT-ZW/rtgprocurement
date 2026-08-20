@@ -4,9 +4,11 @@
   import AdminShell from '$lib/components/AdminShell.svelte';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
+  import SearchableSelect from '$lib/components/SearchableSelect.svelte';
   import { businessCategories, countries, formatDate, formatDateTime, hotelProperties, statusLabel, statuses } from '$lib/constants';
   import { getSupabase } from '$lib/supabase';
   import jsPDF from 'jspdf';
+  import autoTable from 'jspdf-autotable';
   import html2canvas from 'html2canvas';
   import {
     Building2, Clock3, CheckCircle2, AlertTriangle, Search, Plus, Download,
@@ -65,11 +67,17 @@
   let outlierPage = $state(1);
   let matrixDimension = $state<'SUPPLIER' | 'REGION'>('SUPPLIER');
   let historyItemId = $state('');
-  let historyCurrency = $state('USD');
   let overviewHotel = $state(hotelProperties[0]?.[0] || '');
   let overviewCurrency = $state('USD');
   let overviewPeriod = $state('');
   let overviewSearch = $state('');
+  let trackingItemId = $state('');
+  let trackingItemInitialized = $state(false);
+  const allPropertiesValue = 'ALL_PROPERTIES';
+  let trackingHotel: string = $state(hotelProperties[0]?.[0] || '');
+  let trackingCurrency = $state('USD');
+  let trackingView = $state<'HOTEL' | 'GROUP'>('HOTEL');
+  let trackingPeriod = $state<'WEEK' | 'MONTH' | 'YEAR'>('MONTH');
   let uploadLineCount = $state(1);
   let entryItemId = $state('');
   let entrySupplierId = $state('');
@@ -118,6 +126,17 @@
   const benchmarkSuppliers = $derived(data.benchmarkSuppliers || []);
   const selectedEntryItem = $derived(benchmarkItems.find((item: any) => item.id === entryItemId));
   const relevantEntrySuppliers = $derived(entryItemId ? benchmarkSuppliers.filter((supplier: any) => supplier.business_category === selectedEntryItem?.category) : []);
+  const benchmarkItemOptions = $derived(benchmarkItems.map((item: any) => ({
+    value: item.id,
+    label: `${item.item_code} · ${item.item_name}`,
+    description: `Standard unit: ${item.standard_uom}`
+  })));
+  $effect(() => {
+    if (!trackingItemInitialized && benchmarkItems.length) {
+      trackingItemId = benchmarkItems[0].id;
+      trackingItemInitialized = true;
+    }
+  });
   const benchmarkRegions = $derived([...new Set(benchmarkObservations.map((row: any) => row.supplier_region).filter(Boolean))].sort());
   const benchmarkFilteredObservations = $derived(benchmarkObservations.filter((row: any) => {
     const item = row.price_benchmark_items || {};
@@ -218,28 +237,88 @@
   const matrixRows = $derived(buildMatrixRows(benchmarkFilteredObservations));
   const historyAllRows = $derived(benchmarkObservations.filter((row: any) => !historyItemId || row.item_id === historyItemId).sort((a: any, b: any) => new Date(a.quote_date).getTime() - new Date(b.quote_date).getTime()));
   const historyRows = $derived(pageSlice(historyAllRows, historyTablePage));
-  const historyCurrencyOptions = $derived([...new Set(historyAllRows.map((row: any) => row.currency).filter(Boolean))].sort());
-  const historyChartRows = $derived(historyAllRows.filter((row: any) => (!historyItemId ? row.item_id === benchmarkItems[0]?.id : true) && (historyCurrency === 'ALL' || row.currency === historyCurrency)));
-  const historyChartDates = $derived([...new Set(historyChartRows.map((row: any) => String(row.quote_date)).filter(Boolean))].sort() as string[]);
-  const historyChartMax = $derived(Math.max(1, ...historyChartRows.map((row: any) => Number(row.normalized_price) || 0)) * 1.1);
-  const chartX = (index: number, count: number) => count <= 1 ? 80 : 80 + (index / (count - 1)) * 670;
-  const chartY = (price: number) => 230 - (Math.max(0, price) / historyChartMax) * 190;
-  const historyGroupAverageValues = $derived(historyChartDates.map((date: string) => {
-    const prices: number[] = historyChartRows.filter((row: any) => row.quote_date === date).map((row: any) => Number(row.normalized_price)).filter((price: number) => Number.isFinite(price));
-    return prices.length ? prices.reduce((sum: number, price: number) => sum + price, 0) / prices.length : 0;
-  }));
-  const historyGroupAveragePoints = $derived(historyGroupAverageValues.map((price: number, index: number) => `${chartX(index, historyChartDates.length)},${chartY(price)}`).join(' '));
-  const historyChartTicks = $derived(Array.from({ length: 5 }, (_, index) => historyChartMax * (1 - index / 4)));
   const formatChartValue = (value: number, currency: string) => `${currency === 'ALL' ? '' : `${currency} `}${Number(value || 0).toLocaleString('en-ZW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const historyHotelNames = $derived((([...new Set(historyChartRows.map((row: any) => String(row.destination_property || '')).filter(Boolean))] as string[]).slice(0, 7)));
-  const historyHotelSeries = $derived(historyHotelNames.map((hotel: string) => {
-    const values = historyChartDates.map((date: string) => {
-      const prices: number[] = historyChartRows.filter((row: any) => row.quote_date === date && row.destination_property === hotel).map((row: any) => Number(row.normalized_price)).filter((price: number) => Number.isFinite(price));
-      return prices.length ? prices.reduce((sum: number, price: number) => sum + price, 0) / prices.length : null;
-    });
-    return { hotel, values, points: values.map((price: number | null, index: number) => price === null ? '' : `${chartX(index, historyChartDates.length)},${chartY(price)}`).filter(Boolean).join(' ') };
-  }));
   const historyMaxPrice = $derived(Math.max(1, ...historyAllRows.map((row: any) => Number(row.normalized_price) || 0)));
+
+  type TrackingBucket = { key: string; label: string };
+  const trackingAnchorDate = new Date().toISOString().slice(0, 10);
+  const trackingHotelNames: string[] = hotelProperties.map(([name]) => name);
+  const dateKey = (date: Date) => date.toISOString().slice(0, 10);
+  const monthKey = (date: Date) => date.toISOString().slice(0, 7);
+  const addUtcDays = (date: Date, days: number) => new Date(date.getTime() + days * 86400000);
+  const isLaterObservation = (candidate: any, existing: any) => {
+    const candidateDate = String(candidate.quote_date || '');
+    const existingDate = String(existing.quote_date || '');
+    return candidateDate > existingDate || (candidateDate === existingDate && String(candidate.created_at || '') > String(existing.created_at || ''));
+  };
+  function buildTrackingBuckets(period: 'WEEK' | 'MONTH' | 'YEAR'): TrackingBucket[] {
+    const anchor = new Date(`${trackingAnchorDate}T00:00:00Z`);
+    if (period === 'YEAR') {
+      return Array.from({ length: 12 }, (_, index) => {
+        const date = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() - 11 + index, 1));
+        return { key: monthKey(date), label: date.toLocaleDateString('en-ZW', { month: 'short', year: '2-digit', timeZone: 'UTC' }) };
+      });
+    }
+    const days = period === 'WEEK' ? 7 : 30;
+    return Array.from({ length: days }, (_, index) => {
+      const date = addUtcDays(anchor, index - days + 1);
+      return { key: dateKey(date), label: date.toLocaleDateString('en-ZW', { day: '2-digit', month: 'short', timeZone: 'UTC' }) };
+    });
+  }
+  const trackingBuckets = $derived(buildTrackingBuckets(trackingPeriod));
+  const trackingRows = $derived(benchmarkObservations.filter((row: any) => row.item_id === trackingItemId && row.currency === trackingCurrency));
+  const trackingBucketHotelPrices = $derived(trackingBuckets.map((bucket: TrackingBucket) => {
+    const latest = new Map<string, any>();
+    for (const row of trackingRows) {
+      const rowDate = String(row.quote_date || '');
+      const rowBucket = trackingPeriod === 'YEAR' ? rowDate.slice(0, 7) : rowDate.slice(0, 10);
+      if (rowBucket !== bucket.key) continue;
+      const hotel = matrixHotelName(row.destination_property);
+      if (!trackingHotelNames.includes(hotel)) continue;
+      const existing = latest.get(hotel);
+      if (!existing || isLaterObservation(row, existing)) latest.set(hotel, row);
+    }
+    return new Map([...latest.entries()].map(([hotel, row]) => [hotel, Number(row.normalized_price)]));
+  }));
+  const trackingGroupAverageValues = $derived(trackingBucketHotelPrices.map((prices: Map<string, number>) => {
+    const available = [...prices.values()].filter((price) => Number.isFinite(price));
+    return available.length ? available.reduce((sum, price) => sum + price, 0) / available.length : null;
+  }));
+  const trackingShowAll = $derived(trackingView === 'GROUP' || trackingHotel === allPropertiesValue);
+  const trackingHotelSeries = $derived(trackingHotelNames.map((hotel: string, colorIndex: number) => ({
+    hotel,
+    colorIndex,
+    values: trackingBucketHotelPrices.map((prices: Map<string, number>) => prices.get(hotel) ?? null)
+  })).filter((series) => trackingShowAll ? series.values.some((price) => price !== null) : series.hotel === trackingHotel));
+  const trackingValues = $derived([
+    ...trackingGroupAverageValues.filter((price): price is number => price !== null),
+    ...trackingHotelSeries.flatMap((series) => series.values.filter((price): price is number => price !== null))
+  ]);
+  const trackingChartMax = $derived(Math.max(1, ...trackingValues) * 1.1);
+  const trackingChartTicks = $derived(Array.from({ length: 5 }, (_, index) => trackingChartMax * (1 - index / 4)));
+  const trackingChartX = (index: number) => trackingBuckets.length <= 1 ? 80 : 80 + (index / (trackingBuckets.length - 1)) * 670;
+  const trackingChartY = (price: number) => 230 - (Math.max(0, price) / trackingChartMax) * 190;
+  const trackingLineSegments = (values: Array<number | null>) => {
+    const segments: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    let previous: { x: number; y: number } | null = null;
+    values.forEach((price, index) => {
+      if (price === null || !Number.isFinite(price)) {
+        previous = null;
+        return;
+      }
+      const point = { x: trackingChartX(index), y: trackingChartY(price) };
+      if (previous) segments.push({ x1: previous.x, y1: previous.y, x2: point.x, y2: point.y });
+      previous = point;
+    });
+    return segments;
+  };
+  const trackingSinglePoints = (values: Array<number | null>) => {
+    const points = values.flatMap((price, index) => price === null || !Number.isFinite(price) ? [] : [{ x: trackingChartX(index), y: trackingChartY(price) }]);
+    return points.length === 1 ? points : [];
+  };
+  const trackingHasData = $derived(trackingValues.length > 0);
+  const trackingObservationCount = $derived(trackingBucketHotelPrices.reduce((count: number, prices: Map<string, number>) => count + prices.size, 0));
+  const showTrackingLabel = (index: number) => trackingPeriod !== 'MONTH' || index === 0 || index === trackingBuckets.length - 1 || index % 7 === 0;
   const benchmarkStats = $derived({
     items: benchmarkItems.length,
     observations: benchmarkObservations.length,
@@ -255,26 +334,38 @@
     return `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`;
   })());
   const overviewPeriodRows = $derived(benchmarkObservations.filter((row: any) => row.currency === overviewCurrency && String(row.quote_date || '').startsWith(overviewPeriodValue)));
-  const overviewPreviousRows = $derived(benchmarkObservations.filter((row: any) => row.currency === overviewCurrency && row.destination_property === overviewHotel && String(row.quote_date || '').startsWith(overviewPreviousPeriod)));
+  const overviewPreviousRows = $derived(benchmarkObservations.filter((row: any) => row.currency === overviewCurrency && matrixHotelName(row.destination_property) === overviewHotel && String(row.quote_date || '').startsWith(overviewPreviousPeriod)));
   const latestOverviewRow = (rows: any[]) => [...rows].sort((a, b) => new Date(b.quote_date).getTime() - new Date(a.quote_date).getTime())[0];
   const overviewRows = $derived((() => {
-    const itemIds = [...new Set(overviewPeriodRows.filter((row: any) => row.destination_property === overviewHotel).map((row: any) => row.item_id))];
+    const itemIds = [...new Set(overviewPeriodRows.filter((row: any) => matrixHotelName(row.destination_property) === overviewHotel).map((row: any) => row.item_id))];
     return itemIds.map((itemId) => {
-      const target = latestOverviewRow(overviewPeriodRows.filter((row: any) => row.item_id === itemId && row.destination_property === overviewHotel));
+      const target = latestOverviewRow(overviewPeriodRows.filter((row: any) => row.item_id === itemId && matrixHotelName(row.destination_property) === overviewHotel));
       const groupRows = overviewPeriodRows.filter((row: any) => row.item_id === itemId);
-      const prices = groupRows.map((row: any) => Number(row.normalized_price)).filter((price: number) => Number.isFinite(price));
-      const cheapest = groupRows.reduce((best: any, row: any) => Number(row.normalized_price) < Number(best.normalized_price) ? row : best, groupRows[0]);
-      const highest = groupRows.reduce((best: any, row: any) => Number(row.normalized_price) > Number(best.normalized_price) ? row : best, groupRows[0]);
+      const latestHotelRows = [...groupRows.reduce((hotels: Map<string, any>, row: any) => {
+        const hotel = matrixHotelName(row.destination_property);
+        if (!trackingHotelNames.includes(hotel)) return hotels;
+        const existing = hotels.get(hotel);
+        if (!existing || isLaterObservation(row, existing)) hotels.set(hotel, row);
+        return hotels;
+      }, new Map<string, any>()).values()] as any[];
+      const prices = latestHotelRows.map((row: any) => Number(row.normalized_price)).filter((price: number) => Number.isFinite(price));
+      const cheapest = latestHotelRows.reduce((best: any, row: any) => !best || Number(row.normalized_price) < Number(best.normalized_price) ? row : best, null);
+      const highest = latestHotelRows.reduce((best: any, row: any) => !best || Number(row.normalized_price) > Number(best.normalized_price) ? row : best, null);
       const previous = latestOverviewRow(overviewPreviousRows.filter((row: any) => row.item_id === itemId));
       const currentPrice = Number(target?.normalized_price || 0);
       const groupAverage = prices.length ? prices.reduce((sum: number, price: number) => sum + price, 0) / prices.length : 0;
       const momPct = previous && Number(previous.normalized_price) ? ((currentPrice - Number(previous.normalized_price)) / Number(previous.normalized_price)) * 100 : null;
+      const cheapestPrice = cheapest ? Number(cheapest.normalized_price) : null;
+      const varianceAmount = cheapestPrice !== null && Number.isFinite(cheapestPrice) ? currentPrice - cheapestPrice : null;
+      const variancePct = varianceAmount !== null && cheapestPrice !== null && cheapestPrice > 0 ? (varianceAmount / cheapestPrice) * 100 : null;
       return {
         item: target?.price_benchmark_items || {}, target, currentPrice, groupAverage, cheapest, highest,
-        supplierCount: new Set(groupRows.map((row: any) => row.supplier_name)).size,
-        rank: 1 + groupRows.filter((row: any) => Number(row.normalized_price) < currentPrice).length,
-        spreadPct: groupAverage ? ((Number(highest.normalized_price) - Number(cheapest.normalized_price)) / groupAverage) * 100 : 0,
-        momPct
+        supplierCount: new Set(latestHotelRows.map((row: any) => row.supplier_name)).size,
+        rank: 1 + latestHotelRows.filter((row: any) => Number(row.normalized_price) < currentPrice).length,
+        spreadPct: groupAverage && highest && cheapest ? ((Number(highest.normalized_price) - Number(cheapest.normalized_price)) / groupAverage) * 100 : 0,
+        momPct,
+        varianceAmount,
+        variancePct
       };
     }).filter((row: any) => !overviewSearch || `${row.item.item_name || ''} ${row.item.item_code || ''}`.toLowerCase().includes(overviewSearch.toLowerCase())).sort((a: any, b: any) => String(a.item.item_name || '').localeCompare(String(b.item.item_name || '')));
   })());
@@ -370,6 +461,97 @@
     link.download = `rtg-sustainability-metrics-${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
+  }
+  const priceReportDate = () => new Date().toLocaleDateString('en-ZW', { day: '2-digit', month: 'short', year: 'numeric' });
+  const priceReportMoney = (value: number | null | undefined, currency: string) => Number.isFinite(Number(value)) ? `${currency} ${Number(value).toFixed(2)}` : '-';
+  const priceReportSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'report';
+  const addPriceReportFooter = (doc: jsPDF) => {
+    const pageCount = doc.getNumberOfPages();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const lineY = pageHeight - 14;
+    for (let page = 1; page <= pageCount; page += 1) {
+      doc.setPage(page);
+      doc.setDrawColor(232, 221, 207);
+      doc.line(14, lineY, doc.internal.pageSize.getWidth() - 14, lineY);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(116, 107, 99);
+      doc.text(`Rainbow Tourism Group | Price tracking | Generated ${priceReportDate()}`, 14, pageHeight - 9);
+      doc.text(`Page ${page} of ${pageCount}`, doc.internal.pageSize.getWidth() - 14, pageHeight - 9, { align: 'right' });
+    }
+  };
+  async function exportPriceTrackingHotelPdf() {
+    if (busy === 'price-hotel-pdf') return;
+    busy = 'price-hotel-pdf';
+    try {
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+      const ink: [number, number, number] = [45, 31, 22];
+      const brown: [number, number, number] = [112, 66, 28];
+      const gold: [number, number, number] = [214, 169, 94];
+      doc.setFillColor(250, 247, 240); doc.rect(0, 0, 297, 38, 'F');
+      doc.setFillColor(...gold); doc.rect(0, 35, 297, 3, 'F');
+      doc.setTextColor(...ink); doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.text('Hotel price tracking report', 14, 16);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(`${overviewHotel} | ${overviewCurrency} | Reporting period ${overviewPeriodValue}`, 14, 24);
+      doc.setTextColor(...brown); doc.setFontSize(8); doc.text(`${overviewRows.length} products tracked | Variance compares the hotel price with the cheapest available hotel price`, 14, 31);
+      autoTable(doc, {
+        startY: 45,
+        head: [['Product', 'Code', 'UOM', 'Hotel price', 'Group average', 'Variance vs cheapest', 'Variance %', 'MoM %', 'Cheapest group', 'Rank']],
+        body: overviewRows.map((row: any) => [
+          row.item.item_name || 'Benchmark item', row.item.item_code || '-', row.item.standard_uom || row.target?.standard_uom_snapshot || '-',
+          priceReportMoney(row.currentPrice, overviewCurrency), priceReportMoney(row.groupAverage, overviewCurrency),
+          priceReportMoney(row.varianceAmount, overviewCurrency), row.variancePct === null ? '-' : `${row.variancePct > 0 ? '+' : ''}${row.variancePct.toFixed(1)}%`,
+          row.momPct === null ? '-' : `${row.momPct > 0 ? '+' : ''}${row.momPct.toFixed(1)}%`, priceReportMoney(Number(row.cheapest?.normalized_price), overviewCurrency), String(row.rank)
+        ]),
+        theme: 'grid', headStyles: { fillColor: brown, textColor: 255, fontStyle: 'bold', fontSize: 7 },
+        alternateRowStyles: { fillColor: [243, 248, 252] }, styles: { fontSize: 7, cellPadding: 2, textColor: ink },
+        margin: { left: 14, right: 14 },
+        didParseCell: (hook: any) => { if (hook.section === 'body' && (hook.column.index === 5 || hook.column.index === 6)) { const variance = overviewRows[hook.row.index]?.varianceAmount; hook.cell.styles.textColor = variance !== null && variance !== undefined && variance > 0 ? [210, 93, 68] : [20, 125, 116]; } }
+      });
+      addPriceReportFooter(doc);
+      doc.save(`rtg-hotel-price-tracking-${priceReportSlug(overviewHotel)}-${new Date().toISOString().slice(0, 10)}.pdf`);
+    } catch (error) {
+      console.error('Hotel price report export failed', error);
+      alert('The hotel price report could not be downloaded. Please try again.');
+    } finally {
+      busy = '';
+    }
+  }
+  async function exportPriceTrackingMatrixPdf() {
+    if (busy === 'price-matrix-pdf') return;
+    busy = 'price-matrix-pdf';
+    try {
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+      const ink: [number, number, number] = [45, 31, 22];
+      const brown: [number, number, number] = [112, 66, 28];
+      const gold: [number, number, number] = [214, 169, 94];
+      const width = doc.internal.pageSize.getWidth();
+      doc.setFillColor(250, 247, 240); doc.rect(0, 0, width, 38, 'F');
+      doc.setFillColor(...gold); doc.rect(0, 35, width, 3, 'F');
+      doc.setTextColor(...ink); doc.setFont('helvetica', 'bold'); doc.setFontSize(17); doc.text('All hotels price comparison report', 14, 16);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(`${matrixRows.length} product lines | ${matrixHotelColumns.length} hotels | Currency filter: ${benchmarkCurrency}`, 14, 24);
+      doc.setTextColor(...brown); doc.setFontSize(8); doc.text('Prices show the lowest available normalized observation per hotel for each product.', 14, 31);
+      const head = [['Product / code', 'UOM', 'Currency', ...matrixHotelColumns.map((hotel) => hotel.code), 'Cheapest hotel']];
+      const body = matrixRows.map((row: any) => [
+        `${row.item.item_name || 'Benchmark item'}\n${row.item.item_code || '-'}`,
+        row.item.standard_uom || '-', row.currency,
+        ...matrixHotelColumns.map((hotel) => row.cells[hotel.name] ? priceReportMoney(Number(row.cells[hotel.name].normalized_price), row.currency) : '-'),
+        row.cheapest ? `${row.cheapestHotel}\n${priceReportMoney(Number(row.cheapest.normalized_price), row.currency)}` : '-'
+      ]);
+      autoTable(doc, {
+        startY: 45, head, body, theme: 'grid',
+        headStyles: { fillColor: brown, textColor: 255, fontStyle: 'bold', fontSize: 7 },
+        alternateRowStyles: { fillColor: [243, 248, 252] }, styles: { fontSize: 7, cellPadding: 2, textColor: ink, overflow: 'linebreak' },
+        columnStyles: { 0: { cellWidth: 48 }, 1: { cellWidth: 18 }, 2: { cellWidth: 18 }, [matrixHotelColumns.length + 3]: { cellWidth: 45 } },
+        margin: { left: 14, right: 14 }
+      });
+      addPriceReportFooter(doc);
+      doc.save(`rtg-all-hotels-price-matrix-${new Date().toISOString().slice(0, 10)}.pdf`);
+    } catch (error) {
+      console.error('All hotels price report export failed', error);
+      alert('The all-hotels price report could not be downloaded. Please try again.');
+    } finally {
+      busy = '';
+    }
   }
   /* async function exportPdf() {
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
@@ -708,7 +890,7 @@
         <div class="card table-wrap" style="margin-top:18px"><table><thead><tr><th>Supplier</th><th>Category</th><th>Country</th><th>Business size</th><th>Approved</th></tr></thead><tbody>{#each approvedReport.slice((listPage - 1) * pageSize, listPage * pageSize) as supplier}<tr><td><strong>{supplier.company_name}</strong><div class="small muted">{supplier.email}</div></td><td>{statusLabel(supplier.business_category)}</td><td>{supplier.country || '—'}</td><td>{supplier.business_size || '—'}</td><td>{formatDate(supplier.reviewed_at)}</td></tr>{:else}<tr><td colspan="5"><EmptyState title="No approved suppliers match these filters"/></td></tr>{/each}</tbody></table></div>
         {#if reportPreviewOpen}<div class="modal-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) reportPreviewOpen = false; }}><div class="card report-preview" role="dialog" aria-modal="true" aria-labelledby="report-preview-title"><div class="split"><div><p class="eyebrow">Download review</p><h2 id="report-preview-title">Supplier report preview</h2><p class="small muted">This preview uses the current filters and is the exact supplier population sent to CSV or PDF.</p></div><button class="btn ghost sm" aria-label="Close preview" onclick={() => reportPreviewOpen = false}>Close</button></div><div class="preview-meta"><span><strong>{approvedReport.length}</strong> approved suppliers</span><span><strong>{new Set(approvedReport.map((s:any) => s.country).filter(Boolean)).size}</strong> countries</span><span><strong>{reportCategorySummary.length}</strong> categories</span><span>Status: <strong>APPROVED</strong></span></div><div class="preview-filters"><span>Search: {reportSearch || 'All'}</span><span>Country: {reportCountry || 'All'}</span><span>Category: {reportCategory ? statusLabel(reportCategory) : 'All'}</span><span>Business size: {reportSize || 'All'}</span></div><div class="table-wrap preview-table"><table><thead><tr><th>Company</th><th>Category</th><th>Country</th><th>Business size</th><th>Approved</th></tr></thead><tbody>{#each approvedReport.slice(0, 10) as supplier}<tr><td><strong>{supplier.company_name}</strong><div class="small muted">{supplier.email}</div></td><td>{statusLabel(supplier.business_category)}</td><td>{supplier.country || '—'}</td><td>{supplier.business_size || '—'}</td><td>{formatDate(supplier.reviewed_at)}</td></tr>{:else}<tr><td colspan="5"><EmptyState title="No suppliers match the selected filters"/></td></tr>{/each}</tbody></table></div>{#if approvedReport.length > 10}<p class="small muted">Showing the first 10 rows. The download will include all {approvedReport.length} matching suppliers.</p>{/if}<div class="preview-actions"><button class="btn secondary" onclick={exportSuppliers}><Download size={16}/> Download CSV</button><button class="btn" onclick={exportPdf} disabled={busy === 'supplier-report-pdf'}><FileText size={16}/> {busy === 'supplier-report-pdf' ? 'Preparing PDF…' : 'Download PDF'}</button></div></div></div>{/if}
       {:else if data.section === 'price-tracking'}
-        <div class="page-head"><div><p class="eyebrow">Cost optimization</p><h1>Price Benchmark</h1><p class="muted">Compare normalized supplier prices across regions so procurement can identify savings opportunities with confidence.</p></div><span class="badge active">MVP live</span></div>
+        <div class="page-head"><div><p class="eyebrow">Cost optimization</p><h1>Price Benchmark</h1><p class="muted">Compare normalized supplier prices across regions so procurement can identify savings opportunities with confidence.</p></div></div>
         <nav class="price-module-nav" aria-label="Price Benchmark pages">{#each priceLinks as [href, label]}<a class:active={data.section === href.replace('/admin/','')} href={href}>{label}</a>{/each}</nav>
         {#if form?.message}<div class:success={form.success} class:error={!form.success} class="alert">{form.message}</div>{/if}
         <section class="overview-command-center">
@@ -734,21 +916,42 @@
           </div>
 
           <section class="card card-pad overview-chart-card">
-            <div class="section-heading"><div><p class="eyebrow">Financial price tracking</p><h2 class="card-title">Commodity price movement</h2><p class="small muted">Follow standard-unit price variation by hotel against the group average.</p></div><div class="field chart-currency"><label for="overview_chart_item">Commodity line</label><select id="overview_chart_item" bind:value={historyItemId}><option value="">All products</option>{#each benchmarkItems as item}<option value={item.id}>{item.item_name}</option>{/each}</select></div></div>
-            <div class="overview-chart-meta"><span>Currency: <strong>{historyCurrency}</strong></span><span>Observations: <strong>{historyChartRows.length}</strong></span><div class="field chart-currency"><label for="overview_chart_currency">Chart currency</label><select id="overview_chart_currency" bind:value={historyCurrency}><option value="ALL">All currencies</option>{#each historyCurrencyOptions as currency}<option value={currency}>{currency}</option>{/each}</select></div></div>
-            {#if historyChartRows.length}<div class="line-chart-wrap"><svg viewBox="0 0 800 270" role="img" aria-label="Commodity price movement line chart">{#each historyChartTicks as tick}<line x1="80" y1={chartY(tick)} x2="750" y2={chartY(tick)} class="chart-grid-line"/><text x="72" y={chartY(tick) + 4} text-anchor="end" class="chart-axis-label">{formatChartValue(tick, historyCurrency)}</text>{/each}<line x1="80" y1="230" x2="750" y2="230" class="chart-axis"/><polyline points={historyGroupAveragePoints} class="group-average-line" fill="none"/>{#each historyGroupAverageValues as price, index}<circle cx={chartX(index, historyChartDates.length)} cy={chartY(price)} r="5" class="group-average-point"><title>{formatChartValue(price, historyCurrency)}</title></circle>{/each}{#each historyHotelSeries as series, index}<polyline points={series.points} class={`hotel-line hotel-line-${index}`} fill="none"/>{#each series.values as price, pointIndex}{#if price !== null}<circle cx={chartX(pointIndex, historyChartDates.length)} cy={chartY(Number(price))} r="4" class={`hotel-point hotel-point-${index}`}><title>{series.hotel}: {formatChartValue(Number(price), historyCurrency)}</title></circle>{/if}{/each}{/each}{#each historyChartDates as date, index}<text x={chartX(index, historyChartDates.length)} y="258" text-anchor="middle" class="chart-label">{formatDate(date)}</text>{/each}</svg></div><div class="chart-legend"><span><i class="legend-average"></i> Group average</span>{#each historyHotelSeries as series, index}<span><i class={`legend-hotel legend-hotel-${index}`}></i> {series.hotel}</span>{/each}</div>{:else}<EmptyState title="No commodity prices recorded" message="Record a standard-unit price or upload a CSV quotation to start the monitoring chart."/>{/if}
+            <div class="section-heading tracking-chart-heading">
+              <div><p class="eyebrow">Financial price tracking</p><h2 class="card-title">Product price movement</h2><p class="small muted">Compare one product over time. The group average uses one latest price per reporting hotel and excludes hotels with no price.</p></div>
+              <div class="tracking-view-toggle" aria-label="Chart view">
+                <button type="button" class:active={!trackingShowAll} aria-pressed={!trackingShowAll} onclick={() => { trackingView = 'HOTEL'; if (trackingHotel === allPropertiesValue) trackingHotel = hotelProperties[0]?.[0] || ''; }}>Individual hotel</button>
+                <button type="button" class:active={trackingShowAll} aria-pressed={trackingShowAll} onclick={() => { trackingView = 'GROUP'; trackingHotel = allPropertiesValue; }}>All hotels</button>
+              </div>
+            </div>
+            <div class="tracking-controls">
+              <div class="field tracking-product"><label for="overview_chart_item">Product</label><SearchableSelect id="overview_chart_item" options={benchmarkItemOptions} bind:value={trackingItemId} placeholder="Search by product name or code"/></div>
+              {#if trackingView === 'HOTEL'}<div class="field"><label for="tracking_hotel">Property</label><select id="tracking_hotel" bind:value={trackingHotel}><option value={allPropertiesValue}>All Properties</option>{#each hotelProperties as [name]}<option value={name}>{name}</option>{/each}</select></div>{/if}
+              <div class="field tracking-currency"><label for="overview_chart_currency">Currency</label><select id="overview_chart_currency" bind:value={trackingCurrency}><option value="USD">USD</option><option value="ZIG">ZiG</option><option value="ZAR">ZAR</option></select></div>
+              <div class="field"><span class="field-label">Time range</span><div class="tracking-period-toggle"><button type="button" class:active={trackingPeriod === 'WEEK'} aria-pressed={trackingPeriod === 'WEEK'} onclick={() => trackingPeriod = 'WEEK'}>Week</button><button type="button" class:active={trackingPeriod === 'MONTH'} aria-pressed={trackingPeriod === 'MONTH'} onclick={() => trackingPeriod = 'MONTH'}>Month</button><button type="button" class:active={trackingPeriod === 'YEAR'} aria-pressed={trackingPeriod === 'YEAR'} onclick={() => trackingPeriod = 'YEAR'}>12 months</button></div></div>
+            </div>
+            <div class="overview-chart-meta"><span>Currency: <strong>{trackingCurrency}</strong></span><span>Hotel prices plotted: <strong>{trackingObservationCount}</strong></span><span>Average formula: <strong>available hotel total ÷ reporting hotels</strong></span></div>
+            {#if trackingHasData}
+              <div class="line-chart-wrap"><svg viewBox="0 0 800 270" role="img" aria-label={trackingShowAll ? 'All property product prices against group average' : `${trackingHotel} product price against group average`}>
+                {#each trackingChartTicks as tick}<line x1="80" y1={trackingChartY(tick)} x2="750" y2={trackingChartY(tick)} class="chart-grid-line"/><text x="72" y={trackingChartY(tick) + 4} text-anchor="end" class="chart-axis-label">{formatChartValue(tick, trackingCurrency)}</text>{/each}
+                <line x1="80" y1="230" x2="750" y2="230" class="chart-axis"/>
+                {#each trackingLineSegments(trackingGroupAverageValues) as segment}<line x1={segment.x1} y1={segment.y1} x2={segment.x2} y2={segment.y2} class="group-average-line"/>{/each}
+                {#each trackingSinglePoints(trackingGroupAverageValues) as point}<circle cx={point.x} cy={point.y} r="5" class="group-average-point"/>{/each}
+                {#each trackingHotelSeries as series}{#each trackingLineSegments(series.values) as segment}<line x1={segment.x1} y1={segment.y1} x2={segment.x2} y2={segment.y2} class={`hotel-line hotel-line-${series.colorIndex}`}/>{/each}{#each trackingSinglePoints(series.values) as point}<circle cx={point.x} cy={point.y} r="4.5" class={`hotel-point hotel-point-${series.colorIndex}`}/>{/each}{/each}
+                {#each trackingBuckets as bucket, index}{#if showTrackingLabel(index)}<text x={trackingChartX(index)} y="258" text-anchor="middle" class="chart-label">{bucket.label}</text>{/if}{/each}
+              </svg></div>
+              <div class="chart-legend"><span><i class="legend-average"></i> Group average</span>{#each trackingHotelSeries as series}<span><i class={`legend-hotel legend-hotel-${series.colorIndex}`}></i> {series.hotel}</span>{/each}</div>
+            {:else}<EmptyState title="No prices in this time range" message="Choose another product, hotel, currency, or time range, or record a new standard-unit price."/>{/if}
           </section>
 
           <section class="card overview-table-card">
-            <div class="overview-table-head"><div><p class="eyebrow">Target analytics pipeline staging</p><h2 class="card-title">{overviewHotel}</h2><p class="small muted">Cheapest standard-unit price, movement, and group position for {overviewPeriodValue}.</p></div><div class="field overview-search"><label for="overview_search">Filter tracked records</label><input id="overview_search" bind:value={overviewSearch} placeholder="Commodity or item code"/></div></div>
-            <div class="table-wrap"><table><thead><tr><th>Commodity item</th><th>UOM</th><th>Active rate</th><th>MoM delta</th><th>Cheapest group price</th><th>Rank no.</th></tr></thead><tbody>
+            <div class="overview-table-head"><div><p class="eyebrow">Target analytics pipeline staging</p><h2 class="card-title">{overviewHotel}</h2><p class="small muted">Cheapest standard-unit price, movement, and group position for {overviewPeriodValue}.</p></div><div class="overview-table-actions"><div class="field overview-search"><label for="overview_search">Filter tracked records</label><input id="overview_search" bind:value={overviewSearch} placeholder="Commodity or item code"/></div><div class="cluster overview-report-actions"><button class="btn secondary sm" type="button" onclick={exportPriceTrackingHotelPdf} disabled={busy === 'price-hotel-pdf'}><FileText size={15}/> {busy === 'price-hotel-pdf' ? 'Preparing...' : 'Hotel PDF'}</button><button class="btn secondary sm" type="button" onclick={exportPriceTrackingMatrixPdf} disabled={busy === 'price-matrix-pdf'}><FileText size={15}/> {busy === 'price-matrix-pdf' ? 'Preparing...' : 'All hotels PDF'}</button></div></div></div>
+            <div class="table-wrap"><table><thead><tr><th>Commodity item</th><th>UOM</th><th>Active rate</th><th>MoM delta</th><th>Variance vs cheapest</th><th>Cheapest group price</th><th>Rank no.</th></tr></thead><tbody>
               {#each pagedOverviewRows as row}
-                <tr><td><strong>{row.item.item_name || '—'}</strong><div class="small muted">{row.item.item_code || 'Benchmark item'}</div></td><td><code>{row.item.standard_uom || row.target?.standard_uom_snapshot || '—'}</code></td><td><strong>{formatBenchmarkMoney(row.currentPrice, overviewCurrency)}</strong></td><td>{#if row.momPct === null}<span class="overview-metric-delta flat">↔ No prior period</span>{:else}<span class:up={row.momPct > 0} class:down={row.momPct < 0} class:flat={row.momPct === 0} class="overview-metric-delta">{row.momPct > 0 ? '↗' : row.momPct < 0 ? '↘' : '↔'} {row.momPct > 0 ? '+' : ''}{row.momPct.toFixed(1)}%</span>{/if}</td><td><strong>{formatBenchmarkMoney(Number(row.cheapest?.normalized_price || 0), overviewCurrency)}</strong><div class="small muted">{row.cheapest?.destination_property || 'Group observation'}</div></td><td><span class="overview-rank">{row.rank}</span></td></tr>
-              {:else}<tr><td colspan="6"><EmptyState title="No prices for this view" message="Record or upload a standard-unit price for the selected hotel, currency, and reporting period."/></td></tr>{/each}
+                <tr><td><strong>{row.item.item_name || '—'}</strong><div class="small muted">{row.item.item_code || 'Benchmark item'}</div></td><td><code>{row.item.standard_uom || row.target?.standard_uom_snapshot || '—'}</code></td><td><strong>{formatBenchmarkMoney(row.currentPrice, overviewCurrency)}</strong></td><td>{#if row.momPct === null}<span class="overview-metric-delta flat">↔ No prior period</span>{:else}<span class:up={row.momPct > 0} class:down={row.momPct < 0} class:flat={row.momPct === 0} class="overview-metric-delta">{row.momPct > 0 ? '↗' : row.momPct < 0 ? '↘' : '↔'} {row.momPct > 0 ? '+' : ''}{row.momPct.toFixed(1)}%</span>{/if}</td><td>{#if row.varianceAmount === null}<span class="overview-metric-delta overview-variance flat">—</span>{:else}<span class:above={row.varianceAmount > 0} class:lowest={row.varianceAmount <= 0} class="overview-metric-delta overview-variance">{row.varianceAmount > 0 ? '↗' : row.varianceAmount < 0 ? '↘' : '↔'} {formatBenchmarkMoney(row.varianceAmount, overviewCurrency)}</span><div class:above={row.varianceAmount > 0} class:lowest={row.varianceAmount <= 0} class="small overview-variance">{row.variancePct > 0 ? '+' : ''}{row.variancePct.toFixed(1)}% vs cheapest price</div>{/if}</td><td><strong>{formatBenchmarkMoney(Number(row.cheapest?.normalized_price || 0), overviewCurrency)}</strong><div class="small muted">{row.cheapest?.destination_property || 'Group observation'}</div></td><td><span class="overview-rank">{row.rank}</span></td></tr>
+              {:else}<tr><td colspan="7"><EmptyState title="No prices for this view" message="Record or upload a standard-unit price for the selected hotel, currency, and reporting period."/></td></tr>{/each}
             </tbody></table></div><div class="table-pagination compact"><span>Showing {overviewRows.length ? (overviewTablePage - 1) * pageSize + 1 : 0}–{Math.min(overviewTablePage * pageSize, overviewRows.length)} of {overviewRows.length}</span><div><button class="btn secondary sm" disabled={overviewTablePage === 1} onclick={() => overviewTablePage -= 1}>Previous</button><span>Page {overviewTablePage} of {overviewTablePageCount}</span><button class="btn secondary sm" disabled={overviewTablePage >= overviewTablePageCount} onclick={() => overviewTablePage += 1}>Next</button></div></div>
           </section>
         </section>
-        <section class="card card-pad price-line-chart dashboard-price-series"><div class="section-heading"><div><p class="eyebrow">Price monitoring</p><h2 class="card-title">Commodity price movement</h2><p class="small muted">Track standard-unit changes by hotel and compare the group average like a financial price chart.</p></div><div class="field chart-currency"><label for="dashboard_history_item">Product</label><select id="dashboard_history_item" bind:value={historyItemId}><option value="">All products</option>{#each benchmarkItems as item}<option value={item.id}>{item.item_name}</option>{/each}</select></div></div>{#if historyChartRows.length}<div class="line-chart-wrap"><svg viewBox="0 0 800 270" role="img" aria-label="Commodity price movement line chart"><line x1="50" y1="40" x2="750" y2="40" class="chart-grid-line"/><line x1="50" y1="135" x2="750" y2="135" class="chart-grid-line"/><line x1="50" y1="230" x2="750" y2="230" class="chart-axis"/><polyline points={historyGroupAveragePoints} class="group-average-line" fill="none"/>{#each historyHotelSeries as series, index}<polyline points={series.points} class={`hotel-line hotel-line-${index}`} fill="none"/>{/each}{#each historyChartDates as date, index}<text x={chartX(index, historyChartDates.length)} y="258" text-anchor="middle" class="chart-label">{formatDate(date)}</text>{/each}</svg></div><div class="chart-legend"><span><i class="legend-average"></i> Group average</span>{#each historyHotelSeries as series, index}<span><i class={`legend-hotel legend-hotel-${index}`}></i> {series.hotel}</span>{/each}</div>{:else}<EmptyState title="No commodity prices recorded" message="Record a standard-unit price or upload a CSV quotation to start the monitoring chart."/>{/if}</section>
         <div class="grid-4 benchmark-stats">
           <article class="card stat"><Database/><strong>{benchmarkStats.items}</strong><span>Standardized items</span><small>Controlled catalogue</small></article>
           <article class="card stat"><BarChart3/><strong>{benchmarkStats.observations}</strong><span>Price observations</span><small>Historical records retained</small></article>
@@ -823,7 +1026,7 @@
           <form class="stack" method="POST" action="?/recordBenchmarkPrice" use:enhance>
             <div class="grid-2 price-entry-row">
               <div class="field"><label for="entry_hotel_name">RTG hotel *</label><select id="entry_hotel_name" name="hotel_name" required><option value="">Select the hotel being represented</option>{#each hotelProperties as [name, location]}<option value={name}>{name}</option>{/each}</select><small>Location is derived from this controlled list.</small></div>
-              <div class="field"><label for="entry_item_id_new">Product / catalogue item *</label><select id="entry_item_id_new" name="item_id" bind:value={entryItemId} onchange={() => entrySupplierId = ''} required><option value="">Select a product</option>{#each benchmarkItems as item}<option value={item.id}>{item.item_code} &middot; {item.item_name} (per {item.standard_uom})</option>{/each}</select><small>The product category determines which registered suppliers are available.</small></div>
+              <div class="field"><label for="entry_item_id_new">Product / catalogue item *</label><SearchableSelect id="entry_item_id_new" name="item_id" options={benchmarkItemOptions} bind:value={entryItemId} placeholder="Type a product name or item code" required onselect={() => entrySupplierId = ''}/><small>Start typing to filter the catalogue. The selected product category determines which registered suppliers are available.</small></div>
             </div>
             <div class="grid-2 price-entry-row">
               <div class="field"><label for="entry_supplier_id_new">Registered supplier</label><select id="entry_supplier_id_new" name="supplier_id" bind:value={entrySupplierId} disabled={!entryItemId || !relevantEntrySuppliers.length}><option value="">{!entryItemId ? 'Select a product first' : relevantEntrySuppliers.length ? 'Type a supplier name instead' : 'No approved suppliers in this category'}</option>{#each relevantEntrySuppliers as supplier}<option value={supplier.id}>{supplier.company_name}</option>{/each}</select>{#if selectedEntryItem}<small>Showing approved suppliers registered in {statusLabel(selectedEntryItem.category)}.</small>{:else}<small>Select a product to filter the supplier list.</small>{/if}</div>
@@ -855,13 +1058,11 @@
         <section class="card card-pad matrix-workspace"><div class="benchmark-filters"><div class="field"><label for="matrix_search">Search item or supplier</label><input id="matrix_search" bind:value={benchmarkSearch} placeholder="Item, code, supplier"/></div><div class="field"><label for="matrix_currency">Currency</label><select id="matrix_currency" bind:value={benchmarkCurrency}><option value="ALL">All currencies</option><option value="USD">USD</option><option value="ZIG">ZiG</option><option value="ZAR">ZAR</option></select></div><div class="field"><label for="matrix_region">Supplier region</label><select id="matrix_region" bind:value={benchmarkRegion}><option value="ALL">All regions</option>{#each benchmarkRegions as region}<option value={region}>{region}</option>{/each}</select></div></div><div class="matrix-toolbar"><p class="small muted">Lowest cell per row is highlighted. Values are normalized to the catalogue unit and are only compared within the same currency.</p><div class="mini-toggle"><button class:active={matrixDimension === 'SUPPLIER'} onclick={() => matrixDimension = 'SUPPLIER'}>Suppliers</button><button class:active={matrixDimension === 'REGION'} onclick={() => matrixDimension = 'REGION'}>Regions</button></div></div><div class="table-wrap"><table class="matrix-table"><thead><tr><th>Item</th><th>Currency</th>{#each matrixColumns as column}<th>{column}</th>{:else}<th>Comparison columns</th>{/each}</tr></thead><tbody>{#each matrixRows as row}{@const values = matrixColumns.map((column) => Number(row.cells[column]?.normalized_price)).filter((value) => Number.isFinite(value))}{@const lowestValue = values.length ? Math.min(...values) : 0}<tr><td><strong>{row.item.item_name}</strong><div class="small muted">{row.item.item_code} · per {row.item.standard_uom}</div></td><td>{row.currency}</td>{#each matrixColumns as column}{#if row.cells[column]}{@const cell = row.cells[column]}<td class:matrix-lowest={Number(cell.normalized_price) === lowestValue}><strong>{formatBenchmarkMoney(Number(cell.normalized_price), row.currency)}</strong><div class="small muted">{cell.supplier_name} · {cell.supplier_region}</div>{#if Number(cell.normalized_price) > lowestValue}<span class="variance-indicator">+{(((Number(cell.normalized_price) - lowestValue) / lowestValue) * 100).toFixed(1)}%</span>{:else}<span class="lowest-indicator">Lowest</span>{/if}</td>{:else}<td class="muted">—</td>{/if}{/each}</tr>{:else}<tr><td colspan={Math.max(3, matrixColumns.length + 2)}><EmptyState title="No matrix data yet" message="Record comparable prices from more than one supplier or region to populate the matrix."/></td></tr>{/each}</tbody></table></div></section>
         {/if}
       {:else if data.section === 'price-tracking/history'}
-        <div class="table-pagination compact history-pagination"><span>Showing {historyAllRows.length ? (historyTablePage - 1) * pageSize + 1 : 0}–{Math.min(historyTablePage * pageSize, historyAllRows.length)} of {historyAllRows.length}</span><div><button class="btn secondary sm" disabled={historyTablePage === 1} onclick={() => historyTablePage -= 1}>Previous</button><span>Page {historyTablePage} of {historyTablePageCount}</span><button class="btn secondary sm" disabled={historyTablePage >= historyTablePageCount} onclick={() => historyTablePage += 1}>Next</button></div></div>
-        <section class="card card-pad price-line-chart"><div class="section-heading"><div><p class="eyebrow">Financial-style price series</p><h2 class="card-title">Hotel price variation and group average</h2><p class="small muted">Each coloured line is a hotel’s standard-unit price. The heavier gold line is the group average for the selected product and currency.</p></div><div class="field chart-currency"><label for="history_currency">Currency</label><select id="history_currency" bind:value={historyCurrency}><option value="ALL">All currencies</option>{#each historyCurrencyOptions as currency}<option value={currency}>{currency}</option>{/each}</select></div></div><div class="field history-selector"><label for="history_chart_item">Product / commodity</label><select id="history_chart_item" bind:value={historyItemId}><option value="">All benchmark items</option>{#each benchmarkItems as item}<option value={item.id}>{item.item_code} · {item.item_name}</option>{/each}</select></div>{#if historyChartRows.length}<div class="line-chart-wrap"><svg viewBox="0 0 800 270" role="img" aria-label="Hotel price variation line chart">{#each historyChartTicks as tick}<line x1="80" y1={chartY(tick)} x2="750" y2={chartY(tick)} class="chart-grid-line"/><text x="72" y={chartY(tick) + 4} text-anchor="end" class="chart-axis-label">{formatChartValue(tick, historyCurrency)}</text>{/each}<line x1="80" y1="230" x2="750" y2="230" class="chart-axis"/><polyline points={historyGroupAveragePoints} class="group-average-line" fill="none"/>{#each historyGroupAverageValues as price, index}<circle cx={chartX(index, historyChartDates.length)} cy={chartY(price)} r="5" class="group-average-point"><title>{formatChartValue(price, historyCurrency)}</title></circle>{/each}{#each historyHotelSeries as series, index}<polyline points={series.points} class={`hotel-line hotel-line-${index}`} fill="none"/>{#each series.values as price, pointIndex}{#if price !== null}<circle cx={chartX(pointIndex, historyChartDates.length)} cy={chartY(Number(price))} r="4" class={`hotel-point hotel-point-${index}`}><title>{series.hotel}: {formatChartValue(Number(price), historyCurrency)}</title></circle>{/if}{/each}{/each}{#each historyChartDates as date, index}<text x={chartX(index, historyChartDates.length)} y="258" text-anchor="middle" class="chart-label">{formatDate(date)}</text>{/each}</svg></div><div class="chart-legend"><span><i class="legend-average"></i> Group average</span>{#each historyHotelSeries as series, index}<span><i class={`legend-hotel legend-hotel-${index}`}></i> {series.hotel}</span>{/each}</div>{:else}<EmptyState title="No price series yet" message="Select a product with at least one recorded standard-unit price."/>{/if}</section>
-        <div class="page-head"><div><p class="eyebrow">Price Benchmark</p><h1>Item History</h1><p class="muted">Review historical supplier prices, regional changes, and the quotation evidence behind each observation.</p></div></div>
+        <div class="page-head"><div><p class="eyebrow">Price Benchmark</p><h1>Item History</h1><p class="muted">Use this audit ledger to trace every recorded price back to its hotel, supplier, date, terms, and source quotation.</p></div></div>
         <nav class="price-module-nav" aria-label="Price Benchmark pages">{#each priceLinks as [href, label]}<a class:active={data.section === href.replace('/admin/','')} href={href}>{label}</a>{/each}</nav>
-        <section class="card card-pad history-workspace"><div class="field history-selector"><label for="history_item">Item</label><select id="history_item" bind:value={historyItemId}><option value="">All benchmark items</option>{#each benchmarkItems as item}<option value={item.id}>{item.item_code} · {item.item_name}</option>{/each}</select></div>{#if historyRows.length}<div class="history-chart"><div class="history-bars">{#each historyRows as row}<div class="history-bar-column" title={`${row.supplier_name} · ${formatBenchmarkMoney(Number(row.normalized_price), row.currency)}`}><i style={`height:${Math.max(5, Number(row.normalized_price) / historyMaxPrice * 100)}%`}></i><small>{formatDate(row.quote_date)}</small></div>{/each}</div></div>{/if}<div class="table-wrap"><table><thead><tr><th>Date</th><th>Item</th><th>Supplier</th><th>Region</th><th>Normalized price</th><th>Quote terms</th><th>Document</th></tr></thead><tbody>{#each historyRows as row}<tr><td>{formatDate(row.quote_date)}</td><td><strong>{row.price_benchmark_items?.item_name}</strong><div class="small muted">{row.price_benchmark_items?.item_code}</div></td><td>{row.supplier_name}</td><td>{row.supplier_region}</td><td><strong>{formatBenchmarkMoney(Number(row.normalized_price), row.currency)}</strong> / {row.standard_uom_snapshot}</td><td>{row.tax_included ? 'Tax included' : 'Tax excluded'} · {row.delivery_included ? 'Delivery included' : 'Delivery excluded'}</td><td>{#if row.source_batch_id}<a class="btn secondary sm" href={`/admin/price-tracking/quote/${row.source_batch_id}`}><FileText size={14}/> {row.source_file_name || 'Open quote'}</a>{:else}<span class="small muted">Manual entry</span>{/if}</td></tr>{:else}<tr><td colspan="7"><EmptyState title="No price history yet"/></td></tr>{/each}</tbody></table></div></section>
+        <section class="card card-pad history-workspace"><div class="field history-selector"><label for="history_item">Item</label><select id="history_item" bind:value={historyItemId}><option value="">All benchmark items</option>{#each benchmarkItems as item}<option value={item.id}>{item.item_code} · {item.item_name}</option>{/each}</select></div>{#if historyRows.length}<div class="history-chart"><div class="history-bars">{#each historyRows as row}<div class="history-bar-column" title={`${row.supplier_name} · ${formatBenchmarkMoney(Number(row.normalized_price), row.currency)}`}><i style={`height:${Math.max(5, Number(row.normalized_price) / historyMaxPrice * 100)}%`}></i><small>{formatDate(row.quote_date)}</small></div>{/each}</div></div>{/if}<div class="table-wrap"><table><thead><tr><th>Date</th><th>Item</th><th>Supplier</th><th>Region</th><th>Normalized price</th><th>Quote terms</th><th>Document</th></tr></thead><tbody>{#each historyRows as row}<tr><td>{formatDate(row.quote_date)}</td><td><strong>{row.price_benchmark_items?.item_name}</strong><div class="small muted">{row.price_benchmark_items?.item_code}</div></td><td>{row.supplier_name}</td><td>{row.supplier_region}</td><td><strong>{formatBenchmarkMoney(Number(row.normalized_price), row.currency)}</strong> / {row.standard_uom_snapshot}</td><td>{row.tax_included ? 'Tax included' : 'Tax excluded'} · {row.delivery_included ? 'Delivery included' : 'Delivery excluded'}</td><td>{#if row.source_batch_id}<a class="btn secondary sm" href={`/admin/price-tracking/quote/${row.source_batch_id}`}><FileText size={14}/> {row.source_file_name || 'Open quote'}</a>{:else}<span class="small muted">Manual entry</span>{/if}</td></tr>{:else}<tr><td colspan="7"><EmptyState title="No price history yet"/></td></tr>{/each}</tbody></table></div><div class="table-pagination compact history-pagination"><span>Showing {historyAllRows.length ? (historyTablePage - 1) * pageSize + 1 : 0}–{Math.min(historyTablePage * pageSize, historyAllRows.length)} of {historyAllRows.length}</span><div><button class="btn secondary sm" disabled={historyTablePage === 1} onclick={() => historyTablePage -= 1}>Previous</button><span>Page {historyTablePage} of {historyTablePageCount}</span><button class="btn secondary sm" disabled={historyTablePage >= historyTablePageCount} onclick={() => historyTablePage += 1}>Next</button></div></div></section>
       {:else if data.section === 'price-tracking/review'}
-        <div class="page-head"><div><p class="eyebrow">Price Benchmark</p><h1>Review Queue</h1><p class="muted">Resolve duplicate items, invalid upload lines, suspicious outliers, and quotation batches awaiting publication.</p></div></div>
+        <div class="page-head"><div><p class="eyebrow">Price Benchmark</p><h1>Review Queue</h1><p class="muted">Use this quality-control workspace to validate uploaded quotation lines before they become active prices, and to investigate duplicates or outliers.</p></div></div>
         <nav class="price-module-nav" aria-label="Price Benchmark pages">{#each priceLinks as [href, label]}<a class:active={data.section === href.replace('/admin/','')} href={href}>{label}</a>{/each}</nav>
         <div class="grid-4 review-stats"><article class="card stat"><Tags/><strong>{duplicateBenchmarkItems.length}</strong><span>Duplicate groups</span><small>Catalogue names requiring review</small></article><article class="card stat"><AlertTriangle/><strong>{invalidUploadLines.length}</strong><span>Invalid lines</span><small>Blocked from publication</small></article><article class="card stat"><TrendingUp/><strong>{outlierBenchmarkObservations.length}</strong><span>Suspicious outliers</span><small>Published observations flagged</small></article><article class="card stat"><Upload/><strong>{reviewBatches.length}</strong><span>Unapproved uploads</span><small>Batches awaiting publication</small></article></div>
         <div class="grid-2 review-grid"><section class="card card-pad"><div class="section-heading"><div><h2 class="card-title">Unapproved quotation batches</h2><p class="small muted">Only valid and non-duplicate lines can be published.</p></div></div><div class="table-wrap"><table><thead><tr><th>Document</th><th>Uploaded</th><th>Lines</th><th>Action</th></tr></thead><tbody>{#each pagedReviewBatches as batch}<tr><td><strong>{batch.file_name}</strong><div class="small muted">{batch.content_type}</div></td><td>{formatDateTime(batch.uploaded_at)}</td><td>{benchmarkUploadLines.filter((line: any) => line.batch_id === batch.id).length}<div class="small muted">{benchmarkUploadLines.filter((line: any) => line.batch_id === batch.id && line.validation_status !== 'VALID').length} blocked</div></td><td>{#if ['SYSTEM_ADMIN','PROCUREMENT_MANAGER'].includes(data.admin.role)}<form method="POST" action="?/publishBenchmarkBatch" use:enhance><input type="hidden" name="batch_id" value={batch.id}/><button class="btn sm" type="submit">Publish batch</button></form>{:else}<span class="small muted">Manager approval required</span>{/if}</td></tr>{:else}<tr><td colspan="4"><EmptyState title="No quotation batches awaiting review"/></td></tr>{/each}</tbody></table></div><div class="table-pagination compact"><span>Showing {reviewBatches.length ? (reviewBatchPage - 1) * pageSize + 1 : 0}–{Math.min(reviewBatchPage * pageSize, reviewBatches.length)} of {reviewBatches.length}</span><div><button class="btn secondary sm" disabled={reviewBatchPage === 1} onclick={() => reviewBatchPage -= 1}>Previous</button><span>Page {reviewBatchPage} of {reviewBatchPageCount}</span><button class="btn secondary sm" disabled={reviewBatchPage >= reviewBatchPageCount} onclick={() => reviewBatchPage += 1}>Next</button></div></div></section><section class="card card-pad"><div class="section-heading"><div><h2 class="card-title">Invalid and duplicate lines</h2><p class="small muted">These rows must be corrected and uploaded again before publication.</p></div></div><div class="table-wrap"><table><thead><tr><th>Batch</th><th>Line</th><th>Item</th><th>Status</th><th>Reason</th></tr></thead><tbody>{#each pagedInvalidUploadLines as line}<tr><td>{batchById.get(line.batch_id)?.file_name || 'Quotation'}</td><td>{line.line_number}</td><td>{line.price_benchmark_items?.item_name || line.raw_item_name || 'Unmapped item'}</td><td><StatusBadge value={line.validation_status}/></td><td>{(line.validation_messages || []).join(' ')}</td></tr>{:else}<tr><td colspan="5"><EmptyState title="No blocked lines"/></td></tr>{/each}</tbody></table></div><div class="table-pagination compact"><span>Showing {invalidUploadLines.length ? (invalidLinePage - 1) * pageSize + 1 : 0}–{Math.min(invalidLinePage * pageSize, invalidUploadLines.length)} of {invalidUploadLines.length}</span><div><button class="btn secondary sm" disabled={invalidLinePage === 1} onclick={() => invalidLinePage -= 1}>Previous</button><span>Page {invalidLinePage} of {invalidLinePageCount}</span><button class="btn secondary sm" disabled={invalidLinePage >= invalidLinePageCount} onclick={() => invalidLinePage += 1}>Next</button></div></div></section></div>
@@ -917,10 +1118,14 @@
   .price-module-nav{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 18px;padding:5px;border:1px solid var(--line);border-radius:11px;background:#f7fafc}.price-module-nav a{padding:8px 11px;border-radius:7px;color:var(--muted);font-size:.75rem;font-weight:800;text-decoration:none}.price-module-nav a:hover{background:#eaf3f8;color:var(--blue)}.price-module-nav a.active{background:var(--blue);color:#fff}.overview-support-grid,.review-grid{gap:18px;margin-top:18px}.overview-support{margin-top:18px}.catalogue-layout{gap:18px}.catalogue-list{margin-top:18px}.catalogue-list details{position:relative}.catalogue-list summary{display:inline-flex;align-items:center;gap:5px;list-style:none;cursor:pointer}.catalogue-list summary::-webkit-details-marker{display:none}.inline-form{position:absolute;right:0;top:38px;z-index:20;width:310px;display:grid;gap:9px;padding:14px;background:#fff;border:1px solid var(--line);border-radius:11px;box-shadow:var(--shadow)}.inline-form form{display:grid;gap:8px}.inline-form form+form{padding-top:9px;border-top:1px solid var(--line)}.inline-form label{display:grid;gap:4px;font-size:.72rem;font-weight:800;color:var(--muted)}.inline-form input,.inline-form select,.inline-form textarea{width:100%;padding:8px;border:1px solid var(--line);border-radius:7px;font:inherit}.inline-form textarea{min-height:55px}.guidance-list{display:grid;gap:12px}.guidance-list div{display:grid;gap:4px;padding:12px;border:1px solid var(--line);border-radius:9px;background:#fbfcfd}.guidance-list span{font-size:.78rem;color:var(--muted);line-height:1.45}.standalone-form{max-width:1050px}.standalone-form:not(.redesigned-price-entry),.quotation-upload-form:not(.smart-quotation-upload){display:none}.smart-upload-card{max-width:1050px;margin-top:18px}.quotation-upload-form{display:grid;gap:18px}.upload-lines-heading{display:flex;align-items:center;justify-content:space-between}.upload-lines-heading h3{margin:0}.upload-lines{display:grid;gap:12px}.upload-line{display:grid;grid-template-columns:32px 1fr;gap:12px;padding:14px;border:1px solid var(--line);border-radius:10px;background:#fbfcfd}.line-number{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--blue);color:#fff;font-weight:800;font-size:.75rem}.line-fields{display:grid;gap:12px}.quotation-upload-form small{color:var(--muted)}.upload-batches{margin-top:18px}.matrix-workspace{margin-top:18px}.matrix-toolbar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:12px 0}.matrix-toolbar p{margin:0}.matrix-table{min-width:900px}.matrix-table td,.matrix-table th{vertical-align:top}.matrix-lowest{background:#edfaf2!important;box-shadow:inset 3px 0 0 #2b9a63}.variance-indicator,.lowest-indicator{display:inline-block;margin-top:5px;font-size:.68rem;font-weight:800}.variance-indicator{color:var(--danger)}.lowest-indicator{color:#25824f}.history-workspace{margin-top:18px}.history-selector{max-width:420px;margin-bottom:18px}.history-chart{height:220px;padding:18px 6px 0;border-bottom:1px solid var(--line);overflow-x:auto}.history-bars{height:180px;display:flex;align-items:end;gap:14px;min-width:max-content}.history-bar-column{height:100%;width:42px;display:flex;flex-direction:column;justify-content:end;align-items:center;gap:7px}.history-bar-column i{display:block;width:24px;min-height:5px;border-radius:5px 5px 0 0;background:var(--blue-2)}.history-bar-column small{font-size:.64rem;color:var(--muted);white-space:nowrap;transform:rotate(-35deg);transform-origin:top left}.review-stats{margin:18px 0}.review-group{display:grid;gap:5px;padding:12px 0;border-bottom:1px solid var(--line)}.review-group span{font-size:.76rem;color:var(--muted)}.benchmark-entry-grid>section:nth-child(2),.dashboard-entry-card{display:none}
   .redesigned-price-entry .price-entry-row{align-items:start}.redesigned-price-entry .price-entry-row>.field{align-content:start}.redesigned-price-entry select:disabled{background:#f3f6f8;color:var(--muted);cursor:not-allowed}
   @media(max-width:800px){.message-grid{grid-template-columns:1fr}.conversation{height:350px}.dashboard-visuals{grid-template-columns:1fr}.trend-card,.compliance-card{grid-column:auto}.expiry-grid{grid-template-columns:repeat(2,1fr)}.preview-meta{grid-template-columns:repeat(2,1fr)}.report-preview{padding:18px}.preview-actions{flex-wrap:wrap}.benchmark-entry-grid{grid-template-columns:1fr}.benchmark-filters{grid-template-columns:1fr}.checkbox-row{align-items:flex-start;flex-direction:column}.price-module-nav{overflow-x:auto;flex-wrap:nowrap}.price-module-nav a{white-space:nowrap}.matrix-toolbar{align-items:flex-start;flex-direction:column}.upload-line{grid-template-columns:1fr}.line-number{margin-bottom:-3px}.inline-form{position:fixed;left:18px;right:18px;top:110px;width:auto}}
-  .price-line-chart{margin-top:18px}.chart-currency{min-width:145px}.line-chart-wrap{margin-top:12px;overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:linear-gradient(180deg,#fbfdff,#fff)}.line-chart-wrap svg{display:block;width:100%;min-width:720px;height:270px}.chart-grid-line{stroke:#dfe8ee;stroke-width:1}.chart-axis{stroke:#9aabb7;stroke-width:1}.chart-axis-label{fill:#71849a;font-size:10px;font-weight:700}.chart-label{fill:var(--muted);font-size:10px}.group-average-line{stroke:#bd7b2c;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}.group-average-point{fill:#bd7b2c;stroke:#fff;stroke-width:2}.hotel-line{stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:.9}.hotel-point{stroke:#fff;stroke-width:1.5}.hotel-line-0,.hotel-point-0{stroke:#1d6f9f;fill:#1d6f9f}.hotel-line-1,.hotel-point-1{stroke:#2d9c72;fill:#2d9c72}.hotel-line-2,.hotel-point-2{stroke:#8d5aa7;fill:#8d5aa7}.hotel-line-3,.hotel-point-3{stroke:#d45d4c;fill:#d45d4c}.hotel-line-4,.hotel-point-4{stroke:#4c7aaf;fill:#4c7aaf}.hotel-line-5,.hotel-point-5{stroke:#7c8d38;fill:#7c8d38}.hotel-line-6,.hotel-point-6{stroke:#9b5b45;fill:#9b5b45}.chart-legend{display:flex;flex-wrap:wrap;gap:10px 16px;margin-top:11px;color:var(--muted);font-size:.74rem}.chart-legend span{display:inline-flex;align-items:center;gap:6px}.chart-legend i{display:inline-block;width:18px;height:3px;border-radius:99px}.legend-average{background:#bd7b2c}.legend-hotel-0{background:#1d6f9f}.legend-hotel-1{background:#2d9c72}.legend-hotel-2{background:#8d5aa7}.legend-hotel-3{background:#d45d4c}.legend-hotel-4{background:#4c7aaf}.legend-hotel-5{background:#7c8d38}.legend-hotel-6{background:#9b5b45}.history-workspace .history-chart{display:none}.container:has(.dashboard-price-series),.container:has(.redesigned-price-entry),.container:has(.smart-upload-card),.container:has(.price-line-chart){display:flex;flex-direction:column}.dashboard-price-series,.redesigned-price-entry,.smart-upload-card,.price-line-chart{order:1}
+  .price-line-chart{margin-top:18px}.chart-currency{min-width:145px}.line-chart-wrap{margin-top:12px;overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:linear-gradient(180deg,#fbfdff,#fff)}.line-chart-wrap svg{display:block;width:100%;min-width:720px;height:270px}.chart-grid-line{stroke:#dfe8ee;stroke-width:1}.chart-axis{stroke:#9aabb7;stroke-width:1}.chart-axis-label{fill:#71849a;font-size:10px;font-weight:700}.chart-label{fill:var(--muted);font-size:10px}.chart-empty-label{fill:#8798a8;font-size:12px;font-weight:700}.group-average-line{stroke:#bd7b2c;stroke-width:4.5;stroke-linecap:round;stroke-linejoin:round}.group-average-point{fill:#bd7b2c;stroke:#fff;stroke-width:2}.hotel-line{stroke-width:3;stroke-linecap:round;stroke-linejoin:round;opacity:.95}.hotel-point{stroke:#fff;stroke-width:1.5}.hotel-line-0,.hotel-point-0{stroke:#1d6f9f;fill:#1d6f9f}.hotel-line-1,.hotel-point-1{stroke:#2d9c72;fill:#2d9c72}.hotel-line-2,.hotel-point-2{stroke:#8d5aa7;fill:#8d5aa7}.hotel-line-3,.hotel-point-3{stroke:#d45d4c;fill:#d45d4c}.hotel-line-4,.hotel-point-4{stroke:#4c7aaf;fill:#4c7aaf}.hotel-line-5,.hotel-point-5{stroke:#7c8d38;fill:#7c8d38}.hotel-line-6,.hotel-point-6{stroke:#9b5b45;fill:#9b5b45}.chart-legend{display:flex;flex-wrap:wrap;gap:10px 16px;margin-top:11px;color:var(--muted);font-size:.74rem}.chart-legend span{display:inline-flex;align-items:center;gap:6px}.chart-legend i{display:inline-block;width:18px;height:3px;border-radius:99px}.legend-average{background:#bd7b2c}.legend-hotel-0{background:#1d6f9f}.legend-hotel-1{background:#2d9c72}.legend-hotel-2{background:#8d5aa7}.legend-hotel-3{background:#d45d4c}.legend-hotel-4{background:#4c7aaf}.legend-hotel-5{background:#7c8d38}.legend-hotel-6{background:#9b5b45}.history-workspace .history-chart{display:none}.container:has(.dashboard-price-series),.container:has(.redesigned-price-entry),.container:has(.smart-upload-card),.container:has(.price-line-chart){display:flex;flex-direction:column}.dashboard-price-series,.redesigned-price-entry,.smart-upload-card,.price-line-chart{order:1}
   .price-overview .dashboard-price-series,.price-overview .benchmark-stats,.price-overview .benchmark-entry-grid,.price-overview .benchmark-workspace,.price-overview .overview-support-grid,.price-overview .overview-support{display:none}
-  .overview-command-center{display:grid;gap:18px;margin-top:18px}.overview-workspace{padding:24px}.overview-workspace-head{display:flex;align-items:flex-start;justify-content:space-between;gap:28px}.overview-workspace-head h2{margin:3px 0 5px;text-transform:none}.overview-control-grid{display:grid;grid-template-columns:minmax(240px,1.7fr) minmax(130px,.75fr) minmax(110px,.6fr);gap:10px;min-width:min(58%,720px)}.overview-control-grid .field{min-width:0}.overview-control-grid label,.overview-search label{font-size:.68rem;text-transform:uppercase;letter-spacing:.02em;color:#8498b2}.overview-kpi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.overview-kpi{display:grid;gap:6px;padding:22px 24px;min-height:118px;border-top:3px solid #d9e1eb}.overview-kpi strong{font:800 1.8rem 'Manrope';color:var(--navy)}.overview-kpi-label{color:#8095b0;font-size:.75rem;font-weight:800;text-transform:uppercase;letter-spacing:.025em}.overview-kpi small{color:var(--muted);font-size:.73rem;line-height:1.35}.overview-kpi-alert{border-top-color:#e24a63}.overview-kpi-alert strong{color:#e7003e}.overview-kpi-good{border-top-color:#36bd8b}.overview-kpi-good strong{color:#008f67}.overview-chart-card{padding-bottom:22px}.overview-chart-meta{display:flex;align-items:center;gap:16px;margin:2px 0 7px;color:var(--muted);font-size:.75rem}.overview-chart-meta .field{margin-left:auto;display:flex;align-items:center;gap:8px}.overview-chart-meta label{font-size:.7rem}.overview-chart-meta select{min-height:34px;padding:5px 9px}.overview-table-card{overflow:hidden}.overview-table-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;padding:24px 26px 18px}.overview-table-head h2{margin:3px 0 4px;text-transform:none}.overview-search{min-width:280px}.overview-table-card table{min-width:920px}.overview-table-card th{color:#879bb6;font-size:.69rem;text-transform:uppercase;letter-spacing:.03em;white-space:nowrap}.overview-table-card td{vertical-align:middle}.overview-table-card td:nth-child(3),.overview-table-card td:nth-child(5){white-space:nowrap}.overview-metric-delta{font-size:.77rem;font-weight:800;white-space:nowrap}.overview-metric-delta.up{color:#d25d44}.overview-metric-delta.down{color:#258b65}.overview-metric-delta.flat{color:#879bb6}.overview-rank{display:inline-grid;place-items:center;min-width:28px;height:24px;padding:0 7px;border-radius:6px;background:#d9f8e9;color:#008a64;font-weight:800}
-  @media(max-width:900px){.overview-workspace-head{flex-direction:column}.overview-control-grid{width:100%;min-width:0}.overview-kpi-grid{grid-template-columns:1fr}.overview-table-head{align-items:stretch;flex-direction:column}.overview-search{min-width:0}}
+  .overview-command-center{display:grid;gap:18px;margin-top:18px}.overview-workspace{padding:24px}.overview-workspace-head{display:flex;align-items:flex-start;justify-content:space-between;gap:28px}.overview-workspace-head h2{margin:3px 0 5px;text-transform:none}.overview-control-grid{display:grid;grid-template-columns:minmax(240px,1.7fr) minmax(130px,.75fr) minmax(110px,.6fr);gap:10px;min-width:min(58%,720px)}.overview-control-grid .field{min-width:0}.overview-control-grid label,.overview-search label{font-size:.68rem;text-transform:uppercase;letter-spacing:.02em;color:#8498b2}.overview-kpi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.overview-kpi{display:grid;gap:6px;padding:22px 24px;min-height:118px;border-top:3px solid #d9e1eb}.overview-kpi strong{font:800 1.8rem 'Manrope';color:var(--navy)}.overview-kpi-label{color:#8095b0;font-size:.75rem;font-weight:800;text-transform:uppercase;letter-spacing:.025em}.overview-kpi small{color:var(--muted);font-size:.73rem;line-height:1.35}.overview-kpi-alert{border-top-color:#e24a63}.overview-kpi-alert strong{color:#e7003e}.overview-kpi-good{border-top-color:#36bd8b}.overview-kpi-good strong{color:#008f67}.overview-chart-card{padding-bottom:22px}.tracking-chart-heading{align-items:center}.tracking-view-toggle,.tracking-period-toggle{display:inline-flex;padding:3px;border:1px solid var(--line);border-radius:9px;background:#f8f5ef}.tracking-view-toggle button,.tracking-period-toggle button{border:0;border-radius:6px;padding:8px 12px;background:transparent;color:var(--muted);cursor:pointer;font-family:inherit;font-size:.72rem;font-weight:800;white-space:nowrap}.tracking-view-toggle button.active,.tracking-period-toggle button.active{background:var(--blue);color:#fff}.tracking-controls{display:grid;grid-template-columns:minmax(280px,1.7fr) minmax(210px,1.2fr) minmax(100px,.5fr) auto;align-items:end;gap:12px;margin:20px 0 12px}.tracking-controls>.field{min-width:0}.tracking-controls label,.tracking-controls .field-label{display:block;margin-bottom:7px;color:var(--navy);font-size:.72rem;font-weight:800}.tracking-controls select{min-height:52px}.overview-chart-meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;margin:2px 0 7px;color:var(--muted);font-size:.75rem}.overview-table-card{overflow:hidden}.overview-table-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;padding:24px 26px 18px}.overview-table-head h2{margin:3px 0 4px;text-transform:none}.overview-search{min-width:280px}.overview-table-card table{min-width:920px}.overview-table-card th{color:#879bb6;font-size:.69rem;text-transform:uppercase;letter-spacing:.03em;white-space:nowrap}.overview-table-card td{vertical-align:middle}.overview-table-card td:nth-child(3),.overview-table-card td:nth-child(5){white-space:nowrap}.overview-metric-delta{font-size:.77rem;font-weight:800;white-space:nowrap}.overview-metric-delta.up{color:#d25d44}.overview-metric-delta.down{color:#258b65}.overview-metric-delta.flat{color:#879bb6}.overview-rank{display:inline-grid;place-items:center;min-width:28px;height:24px;padding:0 7px;border-radius:6px;background:#d9f8e9;color:#008a64;font-weight:800}
+  .overview-variance.above{color:#d25d44}.overview-variance.lowest{color:#258b65}.overview-variance.flat{color:#258b65}
+  .overview-table-actions{display:flex;align-items:flex-end;gap:10px}.overview-report-actions{align-items:flex-end}
+  @media(max-width:1050px){.tracking-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:900px){.overview-workspace-head,.tracking-chart-heading{align-items:stretch;flex-direction:column}.overview-control-grid{width:100%;min-width:0}.overview-kpi-grid{grid-template-columns:1fr}.overview-table-head{align-items:stretch;flex-direction:column}.overview-table-actions{flex-direction:column;align-items:stretch}.overview-report-actions{flex-wrap:wrap}.overview-search{min-width:0}}
+  @media(max-width:620px){.tracking-controls{grid-template-columns:1fr}.tracking-view-toggle,.tracking-period-toggle{width:100%}.tracking-view-toggle button,.tracking-period-toggle button{flex:1}}
   .vendor-action-cell { min-width: 220px; justify-content: flex-end; gap: 10px; }
   .vendor-action-cell > .small.muted { display: inline-flex; align-items: center; min-height: 36px; padding: 0 11px; border: 1px solid #eadfd2; border-radius: 999px; background: #fbf8f4; color: #8a7a6c; font-size: .76rem; white-space: nowrap; }
   .vendor-action-cell details summary { display: inline-flex; align-items: center; justify-content: center; min-width: 104px; min-height: 38px; padding: 0 15px; border-radius: 9px; letter-spacing: .01em; box-shadow: 0 4px 10px rgba(112, 64, 24, .12); transition: transform .15s ease, box-shadow .15s ease, background .15s ease; }
