@@ -11,7 +11,13 @@ export const actions = {
     const portal = url.pathname.startsWith('/admin/') ? 'admin' : 'vendor';
     const next = `/reset-password?portal=${portal}`;
     const redirectTo = `${getTrustedAppOrigin(url.origin)}/auth/callback?next=${encodeURIComponent(next)}`;
-    const { error } = await locals.supabase.auth.resetPasswordForEmail(email, { redirectTo });
+    let resetError: { message: string } | null = null;
+    try {
+      ({ error: resetError } = await locals.supabase.auth.resetPasswordForEmail(email, { redirectTo }));
+    } catch {
+      return fail(503, { message: 'The password-reset service is temporarily unavailable. Please wait a moment and try again.' });
+    }
+    const error = resetError;
     if (error) return fail(400, { message: /rate limit/i.test(error.message) ? 'Too many reset emails have been requested recently. Please wait a few minutes and try again.' : error.message });
     const actorType = portal === 'admin' ? 'admin' : 'vendor';
     void writeAuditEvent({ userType: actorType, userEmail: email, action: `${portal.toUpperCase()}_PASSWORD_RESET_REQUESTED`, description: `${portal === 'admin' ? 'Administrator' : 'Vendor'} password reset requested.`, resourceType: 'auth_user', resourceName: email });

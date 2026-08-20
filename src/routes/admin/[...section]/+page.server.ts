@@ -634,16 +634,47 @@ export const actions = {
     if (admin.role !== 'SYSTEM_ADMIN') return fail(403, { message: 'Only a System Administrator can delete accounts.' });
     const form = await request.formData();
     const authUserId = value(form, 'auth_user_id');
+    const supplierId = value(form, 'supplier_id');
+    const email = value(form, 'email').toLowerCase();
     const accountType = value(form, 'account_type');
-    if (!authUserId || !['vendor', 'admin'].includes(accountType)) return fail(400, { message: 'Invalid account selected.' });
+    if (!['vendor', 'admin'].includes(accountType) || (accountType === 'admin' && !authUserId)) return fail(400, { message: 'Invalid account selected.' });
     if (accountType === 'admin' && authUserId === admin.auth_user_id) return fail(400, { message: 'You cannot delete your own active account.' });
     const { url, serviceRoleKey } = getServiceSupabaseConfig();
     const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
-    if (accountType === 'vendor') await service.from('suppliers').delete().eq('auth_user_id', authUserId);
-    else await service.from('admin_users').delete().eq('auth_user_id', authUserId);
-    const { error: authError } = await service.auth.admin.deleteUser(authUserId);
-    if (authError) return fail(400, { message: authError.message });
-    await service.from('audit_logs').insert({ user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email, action: 'ACCOUNT_DELETED', action_description: `Deleted ${accountType} account ${authUserId}.`, resource_type: 'auth_user', resource_id: authUserId, resource_name: authUserId, target_type: accountType, target_id: authUserId, metadata: { account_type: accountType } });
+    let resolvedAuthUserId = authUserId;
+    let deletedResourceId = authUserId;
+    let deletedResourceName = authUserId;
+    if (accountType === 'vendor') {
+      // Older supplier records can exist without a populated auth_user_id.
+      // Resolve the row by its stable supplier id so those profiles can still
+      // be removed, while auth-only vendor accounts continue to work by id.
+      let vendorQuery = service.from('suppliers').select('id,company_name,email,auth_user_id');
+      if (supplierId) vendorQuery = vendorQuery.eq('id', supplierId);
+      else if (authUserId) vendorQuery = vendorQuery.eq('auth_user_id', authUserId);
+      else if (email) vendorQuery = vendorQuery.eq('email', email);
+      else return fail(400, { message: 'The vendor profile reference is missing.' });
+      const { data: vendor, error: vendorLookupError } = await vendorQuery.maybeSingle();
+      if (vendorLookupError) return fail(400, { message: vendorLookupError.message });
+      if (vendor) {
+        // Prefer the server-resolved relationship; never delete an auth user
+        // supplied by the browser when the supplier row has no such link.
+        resolvedAuthUserId = vendor.auth_user_id || '';
+        deletedResourceId = vendor.id;
+        deletedResourceName = vendor.company_name || vendor.email || vendor.id;
+        const { error: supplierError } = await service.from('suppliers').delete().eq('id', vendor.id);
+        if (supplierError) return fail(400, { message: supplierError.message });
+      } else if (!resolvedAuthUserId) {
+        return fail(404, { message: 'The selected vendor profile could not be found.' });
+      }
+    } else {
+      const { error: profileError } = await service.from('admin_users').delete().eq('auth_user_id', authUserId);
+      if (profileError) return fail(400, { message: profileError.message });
+    }
+    if (resolvedAuthUserId) {
+      const { error: authError } = await service.auth.admin.deleteUser(resolvedAuthUserId);
+      if (authError) return fail(400, { message: authError.message });
+    }
+    await service.from('audit_logs').insert({ user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email, action: 'ACCOUNT_DELETED', action_description: `Deleted ${accountType} account ${deletedResourceName}.`, resource_type: accountType === 'vendor' ? 'supplier' : 'auth_user', resource_id: deletedResourceId, resource_name: deletedResourceName, target_type: accountType, target_id: deletedResourceId, metadata: { account_type: accountType, auth_user_id: resolvedAuthUserId || null } });
     return { success: true, message: 'Account deleted.' };
   },
   registerSupplier: async ({ request, locals, url }) => {

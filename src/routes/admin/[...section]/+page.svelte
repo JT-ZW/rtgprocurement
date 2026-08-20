@@ -64,16 +64,14 @@
   let outlierPage = $state(1);
   let matrixDimension = $state<'SUPPLIER' | 'REGION'>('SUPPLIER');
   let historyItemId = $state('');
-  let overviewHotel = $state(hotelProperties[0]?.[0] || '');
+  let overviewHotel: string = $state(hotelProperties[0]?.[0] || '');
   let overviewCurrency = $state('USD');
   let overviewPeriod = $state('');
   let overviewSearch = $state('');
   let trackingItemId = $state('');
   let trackingItemInitialized = $state(false);
   const allPropertiesValue = 'ALL_PROPERTIES';
-  let trackingHotel: string = $state(hotelProperties[0]?.[0] || '');
   let trackingCurrency = $state('USD');
-  let trackingView = $state<'HOTEL' | 'GROUP'>('HOTEL');
   let trackingPeriod = $state<'WEEK' | 'MONTH' | 'YEAR'>('MONTH');
   let uploadLineCount = $state(1);
   let entryItemId = $state('');
@@ -294,12 +292,12 @@
     const available = [...prices.values()].filter((price) => Number.isFinite(price));
     return available.length ? available.reduce((sum, price) => sum + price, 0) / available.length : null;
   }));
-  const trackingShowAll = $derived(trackingView === 'GROUP' || trackingHotel === allPropertiesValue);
+  const trackingShowAll = $derived(overviewHotel === allPropertiesValue);
   const trackingHotelSeries = $derived(trackingHotelNames.map((hotel: string, colorIndex: number) => ({
     hotel,
     colorIndex,
     values: trackingBucketHotelPrices.map((prices: Map<string, number>) => prices.get(hotel) ?? null)
-  })).filter((series) => trackingShowAll ? series.values.some((price) => price !== null) : series.hotel === trackingHotel));
+  })).filter((series) => trackingShowAll ? series.values.some((price) => price !== null) : series.hotel === overviewHotel));
   const trackingValues = $derived([
     ...trackingGroupAverageValues.filter((price): price is number => price !== null),
     ...trackingHotelSeries.flatMap((series) => series.values.filter((price): price is number => price !== null))
@@ -327,7 +325,7 @@
     return points.length === 1 ? points : [];
   };
   const trackingHasData = $derived(trackingValues.length > 0);
-  const trackingObservationCount = $derived(trackingBucketHotelPrices.reduce((count: number, prices: Map<string, number>) => count + prices.size, 0));
+  const trackingObservationCount = $derived(trackingBucketHotelPrices.reduce((count: number, prices: Map<string, number>) => count + (trackingShowAll ? prices.size : prices.has(overviewHotel) ? 1 : 0), 0));
   const showTrackingLabel = (index: number) => {
     const lastIndex = trackingBuckets.length - 1;
     if (trackingPeriod === 'WEEK') return true;
@@ -352,12 +350,12 @@
     return `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`;
   })());
   const overviewPeriodRows = $derived(benchmarkObservations.filter((row: any) => row.currency === overviewCurrency && String(row.quote_date || '').startsWith(overviewPeriodValue)));
-  const overviewPreviousRows = $derived(benchmarkObservations.filter((row: any) => row.currency === overviewCurrency && matrixHotelName(row.destination_property) === overviewHotel && String(row.quote_date || '').startsWith(overviewPreviousPeriod)));
+  const overviewPreviousRows = $derived(benchmarkObservations.filter((row: any) => row.currency === overviewCurrency && (overviewHotel === allPropertiesValue || matrixHotelName(row.destination_property) === overviewHotel) && String(row.quote_date || '').startsWith(overviewPreviousPeriod)));
   const latestOverviewRow = (rows: any[]) => [...rows].sort((a, b) => new Date(b.quote_date).getTime() - new Date(a.quote_date).getTime())[0];
   const overviewRows = $derived((() => {
-    const itemIds = [...new Set(overviewPeriodRows.filter((row: any) => matrixHotelName(row.destination_property) === overviewHotel).map((row: any) => row.item_id))];
-    return itemIds.map((itemId) => {
-      const target = latestOverviewRow(overviewPeriodRows.filter((row: any) => row.item_id === itemId && matrixHotelName(row.destination_property) === overviewHotel));
+    const selectedPeriodRows = overviewPeriodRows.filter((row: any) => overviewHotel === allPropertiesValue || matrixHotelName(row.destination_property) === overviewHotel);
+    const itemIds = [...new Set(selectedPeriodRows.map((row: any) => row.item_id))];
+    return itemIds.flatMap((itemId) => {
       const groupRows = overviewPeriodRows.filter((row: any) => row.item_id === itemId);
       const latestHotelRows = [...groupRows.reduce((hotels: Map<string, any>, row: any) => {
         const hotel = matrixHotelName(row.destination_property);
@@ -366,26 +364,32 @@
         if (!existing || isLaterObservation(row, existing)) hotels.set(hotel, row);
         return hotels;
       }, new Map<string, any>()).values()] as any[];
+      const targets = overviewHotel === allPropertiesValue
+        ? latestHotelRows
+        : [latestOverviewRow(selectedPeriodRows.filter((row: any) => row.item_id === itemId))].filter(Boolean);
       const prices = latestHotelRows.map((row: any) => Number(row.normalized_price)).filter((price: number) => Number.isFinite(price));
       const cheapest = latestHotelRows.reduce((best: any, row: any) => !best || Number(row.normalized_price) < Number(best.normalized_price) ? row : best, null);
       const highest = latestHotelRows.reduce((best: any, row: any) => !best || Number(row.normalized_price) > Number(best.normalized_price) ? row : best, null);
-      const previous = latestOverviewRow(overviewPreviousRows.filter((row: any) => row.item_id === itemId));
-      const currentPrice = Number(target?.normalized_price || 0);
       const groupAverage = prices.length ? prices.reduce((sum: number, price: number) => sum + price, 0) / prices.length : 0;
-      const momPct = previous && Number(previous.normalized_price) ? ((currentPrice - Number(previous.normalized_price)) / Number(previous.normalized_price)) * 100 : null;
-      const cheapestPrice = cheapest ? Number(cheapest.normalized_price) : null;
-      const varianceAmount = cheapestPrice !== null && Number.isFinite(cheapestPrice) ? currentPrice - cheapestPrice : null;
-      const variancePct = varianceAmount !== null && cheapestPrice !== null && cheapestPrice > 0 ? (varianceAmount / cheapestPrice) * 100 : null;
-      return {
-        item: target?.price_benchmark_items || {}, target, currentPrice, groupAverage, cheapest, highest,
-        supplierCount: new Set(latestHotelRows.map((row: any) => row.supplier_name)).size,
-        rank: 1 + latestHotelRows.filter((row: any) => Number(row.normalized_price) < currentPrice).length,
-        spreadPct: groupAverage && highest && cheapest ? ((Number(highest.normalized_price) - Number(cheapest.normalized_price)) / groupAverage) * 100 : 0,
-        momPct,
-        varianceAmount,
-        variancePct
-      };
-    }).filter((row: any) => !overviewSearch || `${row.item.item_name || ''} ${row.item.item_code || ''}`.toLowerCase().includes(overviewSearch.toLowerCase())).sort((a: any, b: any) => String(a.item.item_name || '').localeCompare(String(b.item.item_name || '')));
+      return targets.map((target: any) => {
+        const property = matrixHotelName(target.destination_property);
+        const previous = latestOverviewRow(overviewPreviousRows.filter((row: any) => row.item_id === itemId && (overviewHotel === allPropertiesValue ? matrixHotelName(row.destination_property) === property : true)));
+        const currentPrice = Number(target.normalized_price || 0);
+        const momPct = previous && Number(previous.normalized_price) ? ((currentPrice - Number(previous.normalized_price)) / Number(previous.normalized_price)) * 100 : null;
+        const cheapestPrice = cheapest ? Number(cheapest.normalized_price) : null;
+        const varianceAmount = cheapestPrice !== null && Number.isFinite(cheapestPrice) ? currentPrice - cheapestPrice : null;
+        const variancePct = varianceAmount !== null && cheapestPrice !== null && cheapestPrice > 0 ? (varianceAmount / cheapestPrice) * 100 : null;
+        return {
+          item: target?.price_benchmark_items || {}, target, property, currentPrice, groupAverage, cheapest, highest,
+          supplierCount: new Set(latestHotelRows.map((row: any) => row.supplier_name)).size,
+          rank: 1 + latestHotelRows.filter((row: any) => Number(row.normalized_price) < currentPrice).length,
+          spreadPct: groupAverage && highest && cheapest ? ((Number(highest.normalized_price) - Number(cheapest.normalized_price)) / groupAverage) * 100 : 0,
+          momPct,
+          varianceAmount,
+          variancePct
+        };
+      });
+    }).flat().filter((row: any) => !overviewSearch || `${row.item.item_name || ''} ${row.item.item_code || ''}`.toLowerCase().includes(overviewSearch.toLowerCase())).sort((a: any, b: any) => String(a.item.item_name || '').localeCompare(String(b.item.item_name || '')) || String(a.property || '').localeCompare(String(b.property || '')));
   })());
   const overviewStats = $derived({
     monitored: overviewRows.length,
@@ -438,6 +442,35 @@
       const panel = menu?.querySelector<HTMLElement>('.account-actions');
       panel?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
       panel?.focus({ preventScroll: true });
+    });
+  }
+  function positionVendorPanel(event: MouseEvent) {
+    const summary = event.currentTarget as HTMLElement;
+    requestAnimationFrame(() => {
+      const details = summary.closest('details');
+      const panel = details?.querySelector<HTMLElement>('.inline-account-actions');
+      if (!details || !panel) return;
+      if (!details.open) {
+        for (const property of ['position', 'z-index', 'top', 'right', 'bottom', 'left', 'width']) panel.style.removeProperty(property);
+        return;
+      }
+      const compact = window.innerWidth <= 800;
+      panel.style.position = 'fixed';
+      panel.style.zIndex = '100';
+      panel.style.top = '16px';
+      panel.style.left = compact ? '18px' : '0px';
+      panel.style.right = compact ? '18px' : 'auto';
+      panel.style.width = compact ? `${Math.max(0, window.innerWidth - 36)}px` : '310px';
+      const anchor = summary.getBoundingClientRect();
+      const panelBox = panel.getBoundingClientRect();
+      const top = anchor.bottom + 8 + panelBox.height <= window.innerHeight - 16
+        ? anchor.bottom + 8
+        : Math.max(16, anchor.top - panelBox.height - 8);
+      const left = compact
+        ? 18
+        : Math.min(Math.max(16, anchor.right - panelBox.width), window.innerWidth - panelBox.width - 16);
+      panel.style.top = `${top}px`;
+      panel.style.left = `${left}px`;
     });
   }
   async function sendMessage() {
@@ -800,10 +833,10 @@
         {#if data.section === 'suppliers'}<section class="card review-inbox"><div class="review-inbox-heading"><div><p class="eyebrow">Workflow queue</p><h2 class="card-title">Review inbox</h2><p class="small muted">Focus on applications that need procurement action.</p></div><span class="inbox-total">{inboxCounts.ready} ready</span></div><div class="inbox-tabs" role="group" aria-label="Supplier review queues"><button class:active={inboxView === 'READY'} onclick={() => { inboxView = 'READY'; listPage = 1; }}>Ready for review <strong>{inboxCounts.ready}</strong></button><button class:active={inboxView === 'UNDER_REVIEW'} onclick={() => { inboxView = 'UNDER_REVIEW'; listPage = 1; }}>Under review <strong>{inboxCounts.underReview}</strong></button><button class:active={inboxView === 'NEED_MORE_INFO'} onclick={() => { inboxView = 'NEED_MORE_INFO'; listPage = 1; }}>Needs information <strong>{inboxCounts.moreInfo}</strong></button><button class:active={inboxView === 'INCOMPLETE'} onclick={() => { inboxView = 'INCOMPLETE'; listPage = 1; }}>Incomplete <strong>{inboxCounts.incomplete}</strong></button><button class:active={inboxView === 'ALL'} onclick={() => { inboxView = 'ALL'; listPage = 1; }}>All suppliers <strong>{inboxCounts.all}</strong></button></div></section>{/if}
         <div class="card">
           <div class="card-pad grid-2 vendor-filters"><div class="field"><label for="search">Search suppliers</label><div class="vendor-search-control"><Search size={18} aria-hidden="true"/><input id="search" bind:value={search} placeholder="Company, email or registration number"/></div></div><div class="field"><label for="status">Application status</label><div class="vendor-select-control"><select id="status" bind:value={status}><option value="">All statuses</option>{#each statuses as item}<option value={item}>{statusLabel(item)}</option>{/each}</select><ChevronDown size={18} aria-hidden="true"/></div></div></div>
-          <div class="table-wrap"><table><thead><tr><th>Supplier</th><th>Category</th><th>Location</th><th>Status</th><th>Registered</th><th>Actions</th></tr></thead><tbody>
+          <div class="table-wrap vendor-table-wrap"><table><thead><tr><th>Supplier</th><th>Category</th><th>Location</th><th>Status</th><th>Registered</th><th>Actions</th></tr></thead><tbody>
             {#each pagedSuppliers as supplier}
               {@const isVendorAccounts = data.section === 'users/vendors'}
-              <tr><td><strong>{supplier.company_name}</strong><div class="small muted">{supplier.email}</div></td><td>{supplier.business_category ? statusLabel(supplier.business_category) : '—'}</td><td>{supplier.city || '—'}, {supplier.country || '—'}</td><td><StatusBadge value={supplier.status}/></td><td>{formatDate(supplier.created_at)}</td><td><div class="vendor-action-cell">{#if supplier.id}<a class="btn secondary sm" href={`/admin/supplier/${supplier.id}`}><Eye size={15}/> View</a>{:else}<span class="small muted">No application yet</span>{/if}{#if isVendorAccounts}<details><summary class="btn ghost sm">Manage account</summary><div class="inline-account-actions">{#if supplier.id}<form method="POST" action="?/updateVendorAccount" use:enhance><input type="hidden" name="auth_user_id" value={supplier.auth_user_id}/><label>Company name<input name="company_name" value={supplier.company_name}/></label><label>Email<input name="email" type="email" value={supplier.email}/></label><label>New password<input name="password" type="password" minlength="12" maxlength="128" placeholder="Optional password"/></label><button class="btn secondary sm" type="submit">Save account</button></form>{/if}<form method="POST" action="?/sendPasswordReset" use:enhance><input type="hidden" name="email" value={supplier.email}/><button class="btn ghost sm" type="submit">Send reset link</button></form><form method="POST" action="?/deleteAccount" use:enhance onsubmit={() => confirm(`Delete ${supplier.company_name}? This cannot be undone.`)}><input type="hidden" name="auth_user_id" value={supplier.auth_user_id}/><input type="hidden" name="account_type" value="vendor"/><button class="btn ghost sm danger-text" type="submit">Delete account</button></form></div></details>{/if}</div></td></tr>
+              <tr><td><strong>{supplier.company_name}</strong><div class="small muted">{supplier.email}</div></td><td>{supplier.business_category ? statusLabel(supplier.business_category) : '—'}</td><td>{supplier.city || '—'}, {supplier.country || '—'}</td><td><StatusBadge value={supplier.status}/></td><td>{formatDate(supplier.created_at)}</td><td><div class="vendor-action-cell">{#if supplier.id}<a class="btn secondary sm" href={`/admin/supplier/${supplier.id}`}><Eye size={15}/> View</a>{:else}<span class="small muted">No application yet</span>{/if}{#if isVendorAccounts}<details><summary class="btn ghost sm" onclick={positionVendorPanel}>Manage account</summary><div class="inline-account-actions">{#if supplier.id}<form method="POST" action="?/updateVendorAccount" use:enhance><input type="hidden" name="auth_user_id" value={supplier.auth_user_id}/><label>Company name<input name="company_name" value={supplier.company_name}/></label><label>Email<input name="email" type="email" value={supplier.email}/></label><label>New password<input name="password" type="password" minlength="12" maxlength="128" placeholder="Optional password"/></label><button class="btn secondary sm" type="submit">Save account</button></form>{/if}<form method="POST" action="?/sendPasswordReset" use:enhance><input type="hidden" name="email" value={supplier.email}/><button class="btn ghost sm" type="submit">Send reset link</button></form><form method="POST" action="?/deleteAccount" use:enhance onsubmit={() => confirm(`Delete ${supplier.company_name}? This cannot be undone.`)}><input type="hidden" name="supplier_id" value={supplier.id || ''}/><input type="hidden" name="auth_user_id" value={supplier.auth_user_id || ''}/><input type="hidden" name="email" value={supplier.email || ''}/><input type="hidden" name="account_type" value="vendor"/><button class="btn ghost sm danger-text" type="submit">Delete account</button></form></div></details>{/if}</div></td></tr>
             {:else}<tr><td colspan="6"><EmptyState title="No matching suppliers"/></td></tr>{/each}
           </tbody></table></div>
           <div class="table-pagination"><span>Showing {suppliers.length ? (listPage - 1) * pageSize + 1 : 0}–{Math.min(listPage * pageSize, suppliers.length)} of {suppliers.length}</span><div><button class="btn secondary sm" disabled={listPage === 1} onclick={() => listPage -= 1}>Previous</button><span>Page {listPage} of {supplierPageCount}</span><button class="btn secondary sm" disabled={listPage === supplierPageCount} onclick={() => listPage += 1}>Next</button></div></div>
@@ -922,10 +955,10 @@
               <div>
                 <p class="eyebrow">Procurement intelligence</p>
                 <h2 class="card-title">Active strategy workspace</h2>
-                <p class="small muted">Period context adapts the decision view to the selected hotel, currency, and reporting month.</p>
+                <p class="small muted">One shared property context drives the tiles, chart, and table below.</p>
               </div>
               <div class="overview-control-grid">
-                <div class="field"><label for="overview_hotel">Target control property</label><select id="overview_hotel" bind:value={overviewHotel}>{#each hotelProperties as [name]}<option value={name}>{name}</option>{/each}</select></div>
+                <div class="field"><label for="overview_hotel">Property context</label><select id="overview_hotel" bind:value={overviewHotel}><option value={allPropertiesValue}>All Properties</option>{#each hotelProperties as [name]}<option value={name}>{name}</option>{/each}</select></div>
                 <div class="field"><label for="overview_period">Reporting period</label><select id="overview_period" bind:value={overviewPeriod}><option value="">Latest period</option>{#each overviewPeriodOptions as period}<option value={period}>{period}</option>{/each}</select></div>
                 <div class="field"><label for="overview_currency">Currency</label><select id="overview_currency" bind:value={overviewCurrency}><option value="USD">USD</option><option value="ZIG">ZiG</option><option value="ZAR">ZAR</option></select></div>
               </div>
@@ -933,7 +966,7 @@
           </section>
 
           <div class="overview-kpi-grid">
-            <article class="card overview-kpi"><span class="overview-kpi-label">Monitored vectors</span><strong>{overviewStats.monitored}</strong><small>Tracked product lines for {overviewHotel}</small></article>
+            <article class="card overview-kpi"><span class="overview-kpi-label">Monitored vectors</span><strong>{overviewStats.monitored}</strong><small>Tracked product lines {overviewHotel === allPropertiesValue ? 'across all properties' : `for ${overviewHotel}`}</small></article>
             <article class="card overview-kpi overview-kpi-alert"><span class="overview-kpi-label">Group price anomalies</span><strong>{overviewStats.anomalies}</strong><small>20% spread or 10% month-on-month movement</small></article>
             <article class="card overview-kpi overview-kpi-good"><span class="overview-kpi-label">Variance floor leakage</span><strong>{formatBenchmarkMoney(overviewStats.leakage, overviewCurrency)}</strong><small>Target price above the cheapest group observation</small></article>
           </div>
@@ -941,20 +974,15 @@
           <section class="card card-pad overview-chart-card">
             <div class="section-heading tracking-chart-heading">
               <div><p class="eyebrow">Financial price tracking</p><h2 class="card-title">Product price movement</h2><p class="small muted">Compare one product over time. The group average uses one latest price per hotel in each period and excludes hotels with no price.</p></div>
-              <div class="tracking-view-toggle" aria-label="Chart view">
-                <button type="button" class:active={!trackingShowAll} aria-pressed={!trackingShowAll} onclick={() => { trackingView = 'HOTEL'; if (trackingHotel === allPropertiesValue) trackingHotel = hotelProperties[0]?.[0] || ''; }}>Individual hotel</button>
-                <button type="button" class:active={trackingShowAll} aria-pressed={trackingShowAll} onclick={() => { trackingView = 'GROUP'; trackingHotel = allPropertiesValue; }}>All hotels</button>
-              </div>
             </div>
             <div class="tracking-controls">
               <div class="field tracking-product"><label for="overview_chart_item">Product</label><SearchableSelect id="overview_chart_item" options={benchmarkItemOptions} bind:value={trackingItemId} placeholder="Search by product name or code"/></div>
-              {#if trackingView === 'HOTEL'}<div class="field"><label for="tracking_hotel">Property</label><select id="tracking_hotel" bind:value={trackingHotel}><option value={allPropertiesValue}>All Properties</option>{#each hotelProperties as [name]}<option value={name}>{name}</option>{/each}</select></div>{/if}
               <div class="field tracking-currency"><label for="overview_chart_currency">Currency</label><select id="overview_chart_currency" bind:value={trackingCurrency}><option value="USD">USD</option><option value="ZIG">ZiG</option><option value="ZAR">ZAR</option></select></div>
               <div class="field"><span class="field-label">Time range</span><div class="tracking-period-toggle"><button type="button" class:active={trackingPeriod === 'WEEK'} aria-pressed={trackingPeriod === 'WEEK'} onclick={() => trackingPeriod = 'WEEK'}>Week</button><button type="button" class:active={trackingPeriod === 'MONTH'} aria-pressed={trackingPeriod === 'MONTH'} onclick={() => trackingPeriod = 'MONTH'}>Month</button><button type="button" class:active={trackingPeriod === 'YEAR'} aria-pressed={trackingPeriod === 'YEAR'} onclick={() => trackingPeriod = 'YEAR'}>12 months</button></div></div>
             </div>
             <div class="overview-chart-meta"><span>Currency: <strong>{trackingCurrency}</strong></span><span>Hotel prices plotted: <strong>{trackingObservationCount}</strong></span><span>Average formula: <strong>available hotel total ÷ hotels with a price</strong></span></div>
             {#if trackingHasData}
-              <div class="line-chart-wrap"><svg viewBox="0 0 800 270" role="img" aria-label={trackingShowAll ? 'All property product prices against group average' : `${trackingHotel} product price against group average`}>
+              <div class="line-chart-wrap"><svg viewBox="0 0 800 270" role="img" aria-label={trackingShowAll ? 'All property product prices against group average' : `${overviewHotel} product price against group average`}>
                 {#each trackingChartTicks as tick}<line x1="80" y1={trackingChartY(tick)} x2="750" y2={trackingChartY(tick)} class="chart-grid-line"/><text x="72" y={trackingChartY(tick) + 4} text-anchor="end" class="chart-axis-label">{formatChartValue(tick, trackingCurrency)}</text>{/each}
                 <line x1="80" y1="230" x2="750" y2="230" class="chart-axis"/>
                 {#each trackingLineSegments(trackingGroupAverageValues) as segment}<line x1={segment.x1} y1={segment.y1} x2={segment.x2} y2={segment.y2} class="group-average-line"/>{/each}
@@ -967,11 +995,11 @@
           </section>
 
           <section class="card overview-table-card">
-            <div class="overview-table-head"><div><p class="eyebrow">Target analytics pipeline staging</p><h2 class="card-title">{overviewHotel}</h2><p class="small muted">Cheapest standard-unit price, movement, and group position for {overviewPeriodValue}.</p></div><div class="overview-table-actions"><div class="field overview-search"><label for="overview_search">Filter tracked records</label><input id="overview_search" bind:value={overviewSearch} placeholder="Commodity or item code"/></div><div class="cluster overview-report-actions"><button class="btn secondary sm" type="button" onclick={exportPriceTrackingHotelPdf} disabled={busy === 'price-hotel-pdf'}><FileText size={15}/> {busy === 'price-hotel-pdf' ? 'Preparing...' : 'Hotel PDF'}</button><button class="btn secondary sm" type="button" onclick={exportPriceTrackingMatrixPdf} disabled={busy === 'price-matrix-pdf'}><FileText size={15}/> {busy === 'price-matrix-pdf' ? 'Preparing...' : 'All hotels PDF'}</button></div></div></div>
-            <div class="table-wrap"><table><thead><tr><th>Commodity item</th><th>UOM</th><th>Active rate</th><th>MoM delta</th><th>Variance vs cheapest</th><th>Cheapest group price</th><th>Rank no.</th></tr></thead><tbody>
+            <div class="overview-table-head"><div><p class="eyebrow">Target analytics pipeline staging</p><h2 class="card-title">{overviewHotel === allPropertiesValue ? 'All properties' : overviewHotel}</h2><p class="small muted">Cheapest standard-unit price, movement, and group position for {overviewPeriodValue}.</p></div><div class="overview-table-actions"><div class="field overview-search"><label for="overview_search">Filter tracked records</label><input id="overview_search" bind:value={overviewSearch} placeholder="Commodity or item code"/></div><div class="cluster overview-report-actions"><button class="btn secondary sm" type="button" onclick={exportPriceTrackingHotelPdf} disabled={busy === 'price-hotel-pdf'}><FileText size={15}/> {busy === 'price-hotel-pdf' ? 'Preparing...' : overviewHotel === allPropertiesValue ? 'Property PDF' : 'Hotel PDF'}</button><button class="btn secondary sm" type="button" onclick={exportPriceTrackingMatrixPdf} disabled={busy === 'price-matrix-pdf'}><FileText size={15}/> {busy === 'price-matrix-pdf' ? 'Preparing...' : 'All hotels PDF'}</button></div></div></div>
+            <div class="table-wrap"><table><thead><tr>{#if overviewHotel === allPropertiesValue}<th>Property</th>{/if}<th>Commodity item</th><th>UOM</th><th>Active rate</th><th>MoM delta</th><th>Variance vs cheapest</th><th>Cheapest group price</th><th>Rank no.</th></tr></thead><tbody>
               {#each pagedOverviewRows as row}
-                <tr><td><strong>{row.item.item_name || '—'}</strong><div class="small muted">{row.item.item_code || 'Benchmark item'}</div></td><td><code>{row.item.standard_uom || row.target?.standard_uom_snapshot || '—'}</code></td><td><strong>{formatBenchmarkMoney(row.currentPrice, overviewCurrency)}</strong></td><td>{#if row.momPct === null}<span class="overview-metric-delta flat">↔ No prior period</span>{:else}<span class:up={row.momPct > 0} class:down={row.momPct < 0} class:flat={row.momPct === 0} class="overview-metric-delta">{row.momPct > 0 ? '↗' : row.momPct < 0 ? '↘' : '↔'} {row.momPct > 0 ? '+' : ''}{row.momPct.toFixed(1)}%</span>{/if}</td><td>{#if row.varianceAmount === null}<span class="overview-metric-delta overview-variance flat">—</span>{:else}<span class:above={row.varianceAmount > 0} class:lowest={row.varianceAmount <= 0} class="overview-metric-delta overview-variance">{row.varianceAmount > 0 ? '↗' : row.varianceAmount < 0 ? '↘' : '↔'} {formatBenchmarkMoney(row.varianceAmount, overviewCurrency)}</span><div class:above={row.varianceAmount > 0} class:lowest={row.varianceAmount <= 0} class="small overview-variance">{row.variancePct > 0 ? '+' : ''}{row.variancePct.toFixed(1)}% vs cheapest price</div>{/if}</td><td><strong>{formatBenchmarkMoney(Number(row.cheapest?.normalized_price || 0), overviewCurrency)}</strong><div class="small muted">{row.cheapest?.destination_property || 'Group observation'}</div></td><td><span class="overview-rank">{row.rank}</span></td></tr>
-              {:else}<tr><td colspan="7"><EmptyState title="No prices for this view" message="Record or upload a standard-unit price for the selected hotel, currency, and reporting period."/></td></tr>{/each}
+                <tr>{#if overviewHotel === allPropertiesValue}<td><strong>{row.property}</strong></td>{/if}<td><strong>{row.item.item_name || '—'}</strong><div class="small muted">{row.item.item_code || 'Benchmark item'}</div></td><td><code>{row.item.standard_uom || row.target?.standard_uom_snapshot || '—'}</code></td><td><strong>{formatBenchmarkMoney(row.currentPrice, overviewCurrency)}</strong></td><td>{#if row.momPct === null}<span class="overview-metric-delta flat">↔ No prior period</span>{:else}<span class:up={row.momPct > 0} class:down={row.momPct < 0} class:flat={row.momPct === 0} class="overview-metric-delta">{row.momPct > 0 ? '↗' : row.momPct < 0 ? '↘' : '↔'} {row.momPct > 0 ? '+' : ''}{row.momPct.toFixed(1)}%</span>{/if}</td><td>{#if row.varianceAmount === null}<span class="overview-metric-delta overview-variance flat">—</span>{:else}<span class:above={row.varianceAmount > 0} class:lowest={row.varianceAmount <= 0} class="overview-metric-delta overview-variance">{row.varianceAmount > 0 ? '↗' : row.varianceAmount < 0 ? '↘' : '↔'} {formatBenchmarkMoney(row.varianceAmount, overviewCurrency)}</span><div class:above={row.varianceAmount > 0} class:lowest={row.varianceAmount <= 0} class="small overview-variance">{row.variancePct > 0 ? '+' : ''}{row.variancePct.toFixed(1)}% vs cheapest price</div>{/if}</td><td><strong>{formatBenchmarkMoney(Number(row.cheapest?.normalized_price || 0), overviewCurrency)}</strong><div class="small muted">{row.cheapest?.destination_property || 'Group observation'}</div></td><td><span class="overview-rank">{row.rank}</span></td></tr>
+              {:else}<tr><td colspan={overviewHotel === allPropertiesValue ? 8 : 7}><EmptyState title="No prices for this view" message="Record or upload a standard-unit price for the selected property, currency, and reporting period."/></td></tr>{/each}
             </tbody></table></div><div class="table-pagination compact"><span>Showing {overviewRows.length ? (overviewTablePage - 1) * pageSize + 1 : 0}–{Math.min(overviewTablePage * pageSize, overviewRows.length)} of {overviewRows.length}</span><div><button class="btn secondary sm" disabled={overviewTablePage === 1} onclick={() => overviewTablePage -= 1}>Previous</button><span>Page {overviewTablePage} of {overviewTablePageCount}</span><button class="btn secondary sm" disabled={overviewTablePage >= overviewTablePageCount} onclick={() => overviewTablePage += 1}>Next</button></div></div>
           </section>
         </section>
@@ -1214,4 +1242,6 @@
   @media (max-width: 980px) { .admin-users-table { overflow-x: auto; } }
   @media (max-width: 680px) { .admin-account-menu .account-actions { position: fixed; top: 110px; right: 16px; left: 16px; width: auto; max-height: calc(100vh - 130px); overflow-y: auto; } }
   .matrix-summary{display:flex;flex-wrap:wrap;gap:10px 22px;margin:14px 0;color:var(--muted);font-size:.76rem}.matrix-summary strong{color:var(--navy);font-size:.9rem}.matrix-table-wrap{overflow:visible}.hotel-comparison-table{width:100%;table-layout:fixed;font-size:.78rem}.hotel-comparison-table th,.hotel-comparison-table td{vertical-align:top;overflow-wrap:anywhere}.hotel-comparison-table th{min-width:0;padding:10px 7px;line-height:1.15}.hotel-comparison-table th:first-child{width:17%;min-width:0}.hotel-comparison-table th:last-child{width:17%;min-width:0}.hotel-comparison-table th small{display:block;margin-top:4px;color:var(--muted);font-size:.61rem;font-weight:600;text-transform:none;letter-spacing:0}.hotel-comparison-table td{min-height:76px;padding:13px 7px}.matrix-item-cell{position:relative}.matrix-item-cell .small{padding-right:0}.matrix-currency{display:inline-flex;margin-top:8px;padding:3px 7px;border-radius:5px;background:#edf3f7;color:var(--blue);font-size:.68rem;font-weight:800}.hotel-comparison-table td strong{display:block}.matrix-missing{color:#a5afb8}.cheapest-column{background:#fbf8f1}.hotel-comparison-table td.cheapest-column{border-left:2px solid var(--gold)}.cheapest-price{color:#257d54}.cheapest-hotel{margin-top:4px;color:var(--navy);font-size:.7rem;font-weight:800;line-height:1.2}
+  /* The top property context controls this chart, so its remaining controls use the full row. */
+  .tracking-controls { grid-template-columns: minmax(280px, 1.7fr) minmax(130px, .7fr) auto; }
 </style>

@@ -45,7 +45,18 @@ export const handle: Handle = async ({ event, resolve }) => {
   const { url, anonKey } = getPublicSupabaseConfig();
   event.locals.supabase = createServerClient(url, anonKey, {
     global: {
-      fetch: event.fetch
+      fetch: async (input, init) => {
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            return await event.fetch(input, init);
+          } catch (error) {
+            lastError = error;
+            if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+          }
+        }
+        throw lastError;
+      }
     },
     cookies: {
       getAll: () => event.cookies.getAll(),
