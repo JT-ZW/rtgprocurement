@@ -6,10 +6,8 @@ import { businessCategories, hotelProperties } from '$lib/constants';
 import { getTrustedAppOrigin } from '$lib/server/app-origin';
 
 async function requireAdmin(locals: App.Locals) {
-  const { user } = await locals.safeGetSession();
+  const { user, admin } = await locals.getIdentity();
   if (!user) throw redirect(303, '/admin/login');
-  const { data: admin } = await locals.supabase
-    .from('admin_users').select('id,auth_user_id,email,full_name,role,is_active').eq('auth_user_id', user.id).maybeSingle();
   if (!admin?.is_active) throw redirect(303, '/admin/login');
   return { user, admin };
 }
@@ -17,6 +15,9 @@ async function requireAdmin(locals: App.Locals) {
 export const load = async ({ locals, params }) => {
   const { admin } = await requireAdmin(locals);
   const section = params.section || 'dashboard';
+  if (admin.role === 'PRICE_TRACKER' && section !== 'price-tracking' && !section.startsWith('price-tracking/')) {
+    throw error(403, 'Price Tracker access is limited to the Price Tracking module.');
+  }
   if (section === 'users/admin' && admin.role !== 'SYSTEM_ADMIN') {
     throw error(403, 'System Administrator access required');
   }
@@ -29,9 +30,9 @@ export const load = async ({ locals, params }) => {
   if (section === 'dashboard') {
     const [{ data: suppliers }, { data: documents }, { data: changes }, { data: threads }] = await Promise.all([
       db.from('suppliers').select('id,company_name,email,business_category,status,country,city,created_at,submitted_at,reviewed_at,activity_status,business_size').order('created_at', { ascending: false }).limit(5000),
-      db.from('documents').select('id,verification_status,expiry_date,is_archived,supplier_id,suppliers(status)').eq('is_archived', false),
-      db.from('profile_change_requests').select('id,status').eq('status', 'PENDING'),
-      db.from('message_threads').select('id,is_archived,updated_at').eq('is_archived', false)
+      db.from('documents').select('id,verification_status,expiry_date,is_archived,supplier_id,suppliers(status)').eq('is_archived', false).limit(5000),
+      db.from('profile_change_requests').select('id,status').eq('status', 'PENDING').limit(1000),
+      db.from('message_threads').select('id,is_archived,updated_at').eq('is_archived', false).order('updated_at', { ascending: false }).limit(200)
     ]);
     const all = suppliers || [];
     const now = new Date();
@@ -181,15 +182,56 @@ export const load = async ({ locals, params }) => {
     const { data } = await db.from('admin_users').select('id,auth_user_id,email,full_name,role,is_active,created_at,last_login').order('created_at', { ascending: false });
     payload = { admins: data || [] };
   } else if (section === 'price-tracking' || section.startsWith('price-tracking/')) {
-    const [{ data: benchmarkItems, error: itemError }, { data: benchmarkObservations, error: observationError }, { data: benchmarkSuppliers, error: supplierError }, { data: benchmarkBatches, error: batchError }, { data: benchmarkUploadLines, error: lineError }] = await Promise.all([
-      db.from('price_benchmark_items').select('id,item_code,item_name,category,specification,standard_uom,is_active,created_at').eq('is_active', true).order('item_name').limit(2000),
-      db.from('price_benchmark_observations').select('id,item_id,supplier_id,supplier_name,supplier_region,destination_property,quoted_amount,quoted_quantity,quoted_uom,conversion_factor,standard_uom_snapshot,normalized_price,currency,quote_date,valid_until,tax_included,delivery_included,source_type,source_file_name,source_document_path,source_batch_id,notes,quality_flags,created_at,price_benchmark_items(id,item_code,item_name,category,standard_uom,specification)').eq('status', 'ACTIVE').order('quote_date', { ascending: false }).limit(5000),
-      db.from('suppliers').select('id,company_name,business_category,status,country,city').eq('status', 'APPROVED').order('company_name').limit(2000),
-      db.from('price_benchmark_upload_batches').select('id,file_name,storage_path,content_type,file_size,status,uploaded_by,uploaded_at,published_at,rejection_reason').order('uploaded_at', { ascending: false }).limit(500),
-      db.from('price_benchmark_upload_lines').select('id,batch_id,line_number,item_id,raw_item_name,supplier_id,supplier_name,supplier_region,destination_property,quoted_amount,quoted_quantity,quoted_uom,conversion_factor,normalized_price,currency,quote_date,valid_until,tax_included,delivery_included,validation_status,validation_messages,quality_flags,observation_id,price_benchmark_items(id,item_code,item_name,standard_uom)').order('created_at', { ascending: false }).limit(5000)
+    // Load only the data needed by the selected price-tracking page. The old
+    // catch-all query fetched observations, upload lines, batches, and
+    // suppliers even for the catalogue and manual-entry screens.
+    const pricePayload = {
+      benchmarkItems: [] as any[],
+      benchmarkObservations: [] as any[],
+      benchmarkSuppliers: [] as any[],
+      benchmarkBatches: [] as any[],
+      benchmarkUploadLines: [] as any[]
+    };
+    let loadError: string | null = null;
+    const loadItems = async () => db.from('price_benchmark_items')
+      .select('id,item_code,item_name,category,specification,standard_uom,is_active,created_at')
+      .eq('is_active', true).order('item_name').limit(2000);
+    const loadObservations = async () => db.from('price_benchmark_observations')
+      .select('id,item_id,supplier_id,supplier_name,supplier_region,destination_property,quoted_amount,quoted_quantity,quoted_uom,conversion_factor,standard_uom_snapshot,normalized_price,currency,quote_date,valid_until,tax_included,delivery_included,source_type,source_file_name,source_document_path,source_batch_id,notes,quality_flags,created_at,price_benchmark_items(id,item_code,item_name,category,standard_uom,specification)')
+      .eq('status', 'ACTIVE').order('quote_date', { ascending: false }).limit(25000);
+    const loadBatches = async () => db.from('price_benchmark_upload_batches')
+      .select('id,file_name,storage_path,content_type,file_size,status,uploaded_by,uploaded_at,published_at,rejection_reason')
+      .order('uploaded_at', { ascending: false }).limit(500);
+    const loadUploadLines = async () => db.from('price_benchmark_upload_lines')
+      .select('id,batch_id,line_number,item_id,raw_item_name,supplier_id,supplier_name,supplier_region,destination_property,quoted_amount,quoted_quantity,quoted_uom,conversion_factor,normalized_price,currency,quote_date,valid_until,tax_included,delivery_included,validation_status,validation_messages,quality_flags,observation_id,price_benchmark_items(id,item_code,item_name,standard_uom)')
+      .order('created_at', { ascending: false }).limit(5000);
+    const needsSuppliers = section === 'price-tracking' || section === 'price-tracking/enter-price' || section === 'price-tracking/upload';
+    const loadSuppliers = async () => {
+      const { url: serviceUrl, serviceRoleKey } = getServiceSupabaseConfig();
+      const priceService = createClient(serviceUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
+      return priceService.from('suppliers').select('id,company_name,business_category,status,country,city').eq('status', 'APPROVED').order('company_name').limit(2000);
+    };
+    const needsObservations = section === 'price-tracking' || section === 'price-tracking/matrix' || section === 'price-tracking/history' || section === 'price-tracking/review';
+    const needsBatches = section === 'price-tracking/upload' || section === 'price-tracking/review';
+    const needsUploadLines = section === 'price-tracking/review';
+    const needsItems = true;
+    const [itemsResult, observationsResult, suppliersResult, batchesResult, uploadLinesResult] = await Promise.all([
+      needsItems ? loadItems() : Promise.resolve({ data: [], error: null }),
+      needsObservations ? loadObservations() : Promise.resolve({ data: [], error: null }),
+      needsSuppliers ? loadSuppliers() : Promise.resolve({ data: [], error: null }),
+      needsBatches ? loadBatches() : Promise.resolve({ data: [], error: null }),
+      needsUploadLines ? loadUploadLines() : Promise.resolve({ data: [], error: null })
     ]);
-    if (itemError || observationError || supplierError || batchError || lineError) throw error(500, itemError?.message || observationError?.message || supplierError?.message || batchError?.message || lineError?.message || 'Unable to load price benchmark data');
-    payload = { benchmarkItems: benchmarkItems || [], benchmarkObservations: benchmarkObservations || [], benchmarkSuppliers: benchmarkSuppliers || [], benchmarkBatches: benchmarkBatches || [], benchmarkUploadLines: benchmarkUploadLines || [] };
+    if (itemsResult.error || observationsResult.error || suppliersResult.error || batchesResult.error || uploadLinesResult.error) {
+      loadError = itemsResult.error?.message || observationsResult.error?.message || suppliersResult.error?.message || batchesResult.error?.message || uploadLinesResult.error?.message || 'Unable to load price benchmark data';
+    }
+    if (loadError) throw error(500, loadError);
+    pricePayload.benchmarkItems = itemsResult.data || [];
+    pricePayload.benchmarkObservations = observationsResult.data || [];
+    pricePayload.benchmarkSuppliers = suppliersResult.data || [];
+    pricePayload.benchmarkBatches = batchesResult.data || [];
+    pricePayload.benchmarkUploadLines = uploadLinesResult.data || [];
+    payload = pricePayload;
   } else if (section === 'register-supplier') {
     payload = {};
   } else {
@@ -242,6 +284,12 @@ export const actions = {
     const service = createClient(url, serviceRoleKey, { auth: { persistSession: false } });
     const { data, error: jobError } = await service.rpc('run_document_compliance_job_baas');
     if (jobError) return fail(400, { message: jobError.message });
+    await service.from('audit_logs').insert({
+      user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email,
+      action: 'SUPPLIER_COMPLIANCE_CHECK_RUN', action_description: 'Ran the supplier document compliance check.',
+      resource_type: 'compliance_job', resource_name: 'Supplier document compliance check',
+      target_type: 'compliance_job', metadata: { suspended_suppliers: data?.suspended_suppliers || 0 }
+    });
     return { success: true, message: `Compliance check completed. ${data?.suspended_suppliers || 0} supplier(s) suspended.` };
   },
   reactivateSupplier: async ({ request, locals }) => {
@@ -457,6 +505,18 @@ export const actions = {
     });
     const { error: lineError } = await service.from('price_benchmark_upload_lines').insert(lineRows);
     if (lineError) { await service.from('price_benchmark_upload_batches').delete().eq('id', batchId); await service.storage.from('price-quotations').remove([storagePath]); return fail(500, { message: lineError.message }); }
+    await service.from('audit_logs').insert({
+      user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email,
+      action: 'PRICE_BENCHMARK_QUOTATION_UPLOADED',
+      action_description: `Uploaded quotation ${file.name} for review.`,
+      resource_type: 'price_benchmark_upload_batch', resource_id: batchId, resource_name: file.name,
+      target_type: 'price_benchmark_upload_batch', target_id: batchId,
+      metadata: {
+        line_count: lineRows.length,
+        valid_line_count: lineRows.filter((row: any) => row.validation_status === 'VALID').length,
+        invalid_line_count: lineRows.filter((row: any) => row.validation_status !== 'VALID').length
+      }
+    });
     return { success: true, message: `Quotation uploaded for review. ${lineRows.filter((row) => row.validation_status === 'VALID').length} line(s) are ready and ${lineRows.filter((row) => row.validation_status !== 'VALID').length} require attention.` };
   },
 
@@ -566,7 +626,7 @@ export const actions = {
     const service = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
     const { error: resetError } = await service.auth.resetPasswordForEmail(email, { redirectTo: `${getTrustedAppOrigin(url.origin)}/reset-password` });
     if (resetError) return fail(400, { message: resetError.message });
-    await service.from('audit_logs').insert({ user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email, action: 'PASSWORD_RESET_REQUESTED', action_description: `Triggered a password reset email for ${email}.`, resource_type: 'auth_user', resource_id: email, resource_name: email, target_type: 'auth_user', target_id: email, metadata: { email } });
+    await service.from('audit_logs').insert({ user_type: 'admin', admin_id: admin.id, admin_email: admin.email, user_email: admin.email, action: 'PASSWORD_RESET_REQUESTED', action_description: `Triggered a password reset email for ${email}.`, resource_type: 'auth_user', resource_name: email, target_type: 'auth_user', metadata: { email } });
     return { success: true, message: 'A password reset link has been sent to the account email.' };
   },
   deleteAccount: async ({ request, locals }) => {

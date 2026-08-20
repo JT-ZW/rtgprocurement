@@ -32,11 +32,10 @@ async function writeAdminAudit(
 }
 
 async function requireAdmin(locals: App.Locals, allowedRoles?: string[]) {
-  const { user } = await locals.safeGetSession();
+  const { user, admin } = await locals.getIdentity();
   if (!user) throw redirect(303, '/admin/login');
-  const { data: admin } = await locals.supabase.from('admin_users')
-    .select('id,email,full_name,role,is_active').eq('auth_user_id', user.id).maybeSingle();
   if (!admin?.is_active) throw redirect(303, '/admin/login');
+  if (admin.role === 'PRICE_TRACKER') throw error(403, 'Price Tracker access is limited to the Price Tracking module.');
   if (allowedRoles && !allowedRoles.includes(admin.role)) throw error(403, 'You do not have permission to perform this operation.');
   return admin;
 }

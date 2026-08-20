@@ -1,4 +1,4 @@
-export const ADMIN_ROLES = ['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER', 'PROCUREMENT_OFFICER'] as const;
+export const ADMIN_ROLES = ['SYSTEM_ADMIN', 'PROCUREMENT_MANAGER', 'PROCUREMENT_OFFICER', 'PRICE_TRACKER'] as const;
 
 export function isEmail(value: string) {
   // Supabase remains the authoritative email validator. Keep the client-side

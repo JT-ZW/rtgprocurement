@@ -1,6 +1,7 @@
 import { fail } from '@sveltejs/kit';
 import { getTrustedAppOrigin } from '$lib/server/app-origin';
 import { isEmail } from '$lib/server/validation';
+import { writeAuditEvent } from '$lib/server/audit';
 
 export const actions = {
   default: async ({ request, locals, url }) => {
@@ -12,6 +13,8 @@ export const actions = {
     const redirectTo = `${getTrustedAppOrigin(url.origin)}/auth/callback?next=${encodeURIComponent(next)}`;
     const { error } = await locals.supabase.auth.resetPasswordForEmail(email, { redirectTo });
     if (error) return fail(400, { message: /rate limit/i.test(error.message) ? 'Too many reset emails have been requested recently. Please wait a few minutes and try again.' : error.message });
+    const actorType = portal === 'admin' ? 'admin' : 'vendor';
+    void writeAuditEvent({ userType: actorType, userEmail: email, action: `${portal.toUpperCase()}_PASSWORD_RESET_REQUESTED`, description: `${portal === 'admin' ? 'Administrator' : 'Vendor'} password reset requested.`, resourceType: 'auth_user', resourceName: email });
     return { success: true, message: 'If the account exists, a secure password reset link has been sent.' };
   }
 };

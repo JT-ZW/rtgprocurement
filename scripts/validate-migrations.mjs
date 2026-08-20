@@ -31,7 +31,9 @@ const expected = [
   '075_price_benchmark_public_access_hardening.sql',
   '076_internal_function_execute_hardening.sql',
   '077_add_final_business_category_values.sql',
-  '078_final_business_categories.sql'
+  '078_final_business_categories.sql',
+  '079_admin_registration_and_hotel_price_hardening.sql',
+  '080_price_tracker_role_and_audit.sql'
 ];
 
 // These migrations intentionally run outside an explicit transaction because
@@ -40,7 +42,8 @@ const nonTransactional = new Set([
   '070_preferred_certifications_and_custom_documents.sql',
   '071_registration_drafts.sql',
   '072_function_privileges_hardening.sql',
-  '077_add_final_business_category_values.sql'
+  '077_add_final_business_category_values.sql',
+  '080_price_tracker_role_and_audit.sql'
 ]);
 
 const failures = [];
@@ -162,6 +165,19 @@ requireSql('078_final_business_categories.sql', [
   'SMALL_SCALE_FARMERS',
   'Carry the existing certification schedule forward',
   'PREFERRED_CERTIFICATION'
+]);
+requireSql('079_admin_registration_and_hotel_price_hardening.sql', [
+  'TRAVEL_DESTINATION_SERVICES',
+  'destination_property'
+]);
+requireSql('080_price_tracker_role_and_audit.sql', [
+  "ALTER TYPE public.admin_role ADD VALUE IF NOT EXISTS 'PRICE_TRACKER'",
+  'is_supplier_admin',
+  'is_price_tracking_admin',
+  'audit_vendor_mutation_baas',
+  'price_benchmark_items_admin_select',
+  'baas_audit_admin_select',
+  'baas_admin_profiles_select'
 ]);
 
 if (failures.length > 0) {
