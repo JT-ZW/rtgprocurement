@@ -1,5 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { isEmail } from '$lib/server/validation';
+import { writeAuditEvent } from '$lib/server/audit';
 import { getTrustedAppOrigin } from '$lib/server/app-origin';
 
 export const actions = {
@@ -26,6 +27,7 @@ export const actions = {
     if (!supplier) {
       throw redirect(303, '/register?step=2');
     }
+    void writeAuditEvent({ userType: 'vendor', supplierId: supplier.id, userEmail: email, action: 'VENDOR_LOGIN', description: 'Vendor signed in successfully.', resourceType: 'supplier', resourceId: supplier.id, resourceName: email, metadata: { authentication_provider: 'supabase' } });
     if (['INCOMPLETE', 'NEED_MORE_INFO'].includes(supplier.status)) throw redirect(303, '/register?step=4');
     throw redirect(303, '/vendor/dashboard');
   },

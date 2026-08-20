@@ -19,7 +19,7 @@ export const actions = {
     if (error || !data.user) return fail(400, { message: 'The email or password is incorrect.', email });
 
     const { data: admin } = await locals.supabase
-      .from('admin_users').select('id,is_active').eq('auth_user_id', data.user.id).maybeSingle();
+      .from('admin_users').select('id,is_active,role').eq('auth_user_id', data.user.id).maybeSingle();
     if (!admin?.is_active) {
       await locals.supabase.auth.signOut();
       return fail(403, { message: 'This account does not have active administration access.', email });
@@ -44,6 +44,6 @@ export const actions = {
         console.error('Could not record administrator login bookkeeping', bookkeepingError);
       }
     })();
-    throw redirect(303, '/admin/dashboard');
+    throw redirect(303, admin.role === 'PRICE_TRACKER' ? '/admin/price-tracking' : '/admin/dashboard');
   }
 };

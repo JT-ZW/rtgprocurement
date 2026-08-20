@@ -69,6 +69,30 @@ export const handle: Handle = async ({ event, resolve }) => {
     return sessionPromise;
   };
 
+  // Reuse the identity lookup across the root layout and protected route
+  // loads. This avoids repeating the same admin/supplier profile queries for
+  // every protected request while keeping the cache scoped to that request.
+  let identityPromise: ReturnType<App.Locals['getIdentity']> | undefined;
+  event.locals.getIdentity = () => {
+    identityPromise ??= (async () => {
+      const { user } = await event.locals.safeGetSession();
+      if (!user) return { user: null, admin: null, supplier: null };
+      const { data: admin } = await event.locals.supabase
+        .from('admin_users')
+        .select('id,auth_user_id,email,full_name,role,is_active')
+        .eq('auth_user_id', user.id)
+        .maybeSingle();
+      if (admin) return { user, admin, supplier: null };
+      const { data: supplier } = await event.locals.supabase
+        .from('suppliers')
+        .select('id,auth_user_id,email,company_name,business_category,business_size,registration_number,tax_id,years_in_business,website,employee_count,contact_person_name,contact_person_title,phone,street_address,city,state_province,postal_code,country,status,activity_status,submitted_at,reviewed_at,created_at,is_small_scale_farmer,info_request_message,suspension_reason')
+        .eq('auth_user_id', user.id)
+        .maybeSingle();
+      return { user, admin: null, supplier };
+    })();
+    return identityPromise;
+  };
+
   const response = await resolve(event, {
     filterSerializedResponseHeaders: (name) =>
       name === 'content-range' || name === 'x-supabase-api-version'

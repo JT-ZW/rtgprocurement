@@ -2,9 +2,8 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { isHttpUrl, normalizeWebsite } from '$lib/server/validation';
 
 async function requireSupplier(locals: App.Locals) {
-  const { user } = await locals.safeGetSession();
+  const { user, supplier } = await locals.getIdentity();
   if (!user) throw redirect(303, '/vendor/login');
-  const { data: supplier } = await locals.supabase.from('suppliers').select('*').eq('auth_user_id', user.id).maybeSingle();
   if (!supplier) throw redirect(303, '/vendor/login');
   return { user, supplier };
 }

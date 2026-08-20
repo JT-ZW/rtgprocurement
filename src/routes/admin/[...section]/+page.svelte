@@ -7,9 +7,6 @@
   import SearchableSelect from '$lib/components/SearchableSelect.svelte';
   import { businessCategories, countries, formatDate, formatDateTime, hotelProperties, statusLabel, statuses } from '$lib/constants';
   import { getSupabase } from '$lib/supabase';
-  import jsPDF from 'jspdf';
-  import autoTable from 'jspdf-autotable';
-  import html2canvas from 'html2canvas';
   import {
     Building2, Clock3, CheckCircle2, AlertTriangle, Search, Plus, Download,
     FileText, Send, Leaf, Users, RefreshCw, Eye, EyeOff, ShieldBan, Tags,
@@ -91,6 +88,7 @@
     ['/admin/price-tracking/review', 'Review Queue']
   ] as const;
   const db = () => getSupabase();
+  const loadPdfTools = () => Promise.all([import('jspdf'), import('jspdf-autotable')]);
   const suppliers = $derived((data.suppliers || []).filter((s: any) =>
     (!search || `${s.company_name} ${s.email} ${s.registration_number || ''}`.toLowerCase().includes(search.toLowerCase())) &&
     (!status || s.status === status) &&
@@ -178,6 +176,16 @@
   const benchmarkBatches = $derived(data.benchmarkBatches || []);
   const benchmarkUploadLines = $derived(data.benchmarkUploadLines || []);
   const batchById = $derived(new Map<string, any>(benchmarkBatches.map((batch: any) => [batch.id, batch] as [string, any])));
+  const uploadLineStats = $derived.by(() => {
+    const stats = new Map<string, { total: number; blocked: number }>();
+    for (const line of benchmarkUploadLines) {
+      const current = stats.get(line.batch_id) || { total: 0, blocked: 0 };
+      current.total += 1;
+      if (line.validation_status !== 'VALID') current.blocked += 1;
+      stats.set(line.batch_id, current);
+    }
+    return stats;
+  });
   const duplicateBenchmarkItems = $derived((() => {
     const groups = new Map<string, any[]>();
     for (const item of benchmarkItems) {
@@ -275,6 +283,8 @@
       if (rowBucket !== bucket.key) continue;
       const hotel = matrixHotelName(row.destination_property);
       if (!trackingHotelNames.includes(hotel)) continue;
+      const normalizedPrice = Number(row.normalized_price);
+      if (!Number.isFinite(normalizedPrice)) continue;
       const existing = latest.get(hotel);
       if (!existing || isLaterObservation(row, existing)) latest.set(hotel, row);
     }
@@ -318,7 +328,15 @@
   };
   const trackingHasData = $derived(trackingValues.length > 0);
   const trackingObservationCount = $derived(trackingBucketHotelPrices.reduce((count: number, prices: Map<string, number>) => count + prices.size, 0));
-  const showTrackingLabel = (index: number) => trackingPeriod !== 'MONTH' || index === 0 || index === trackingBuckets.length - 1 || index % 7 === 0;
+  const showTrackingLabel = (index: number) => {
+    const lastIndex = trackingBuckets.length - 1;
+    if (trackingPeriod === 'WEEK') return true;
+    if (trackingPeriod === 'YEAR') return index % 2 === 0 || index === lastIndex;
+    // Monthly view has daily buckets. Keep the final date, but suppress the
+    // scheduled weekly label immediately before it so the two dates cannot
+    // overlap on the compact SVG axis.
+    return index === 0 || index === lastIndex || (index % 7 === 0 && index < lastIndex - 2);
+  };
   const benchmarkStats = $derived({
     items: benchmarkItems.length,
     observations: benchmarkObservations.length,
@@ -465,7 +483,7 @@
   const priceReportDate = () => new Date().toLocaleDateString('en-ZW', { day: '2-digit', month: 'short', year: 'numeric' });
   const priceReportMoney = (value: number | null | undefined, currency: string) => Number.isFinite(Number(value)) ? `${currency} ${Number(value).toFixed(2)}` : '-';
   const priceReportSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'report';
-  const addPriceReportFooter = (doc: jsPDF) => {
+  const addPriceReportFooter = (doc: any) => {
     const pageCount = doc.getNumberOfPages();
     const pageHeight = doc.internal.pageSize.getHeight();
     const lineY = pageHeight - 14;
@@ -484,6 +502,7 @@
     if (busy === 'price-hotel-pdf') return;
     busy = 'price-hotel-pdf';
     try {
+      const [{ default: jsPDF }, { default: autoTable }] = await loadPdfTools();
       const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       const ink: [number, number, number] = [45, 31, 22];
       const brown: [number, number, number] = [112, 66, 28];
@@ -520,6 +539,7 @@
     if (busy === 'price-matrix-pdf') return;
     busy = 'price-matrix-pdf';
     try {
+      const [{ default: jsPDF }, { default: autoTable }] = await loadPdfTools();
       const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
       const ink: [number, number, number] = [45, 31, 22];
       const brown: [number, number, number] = [112, 66, 28];
@@ -593,6 +613,9 @@
     }
   }
   async function buildSupplierPdf() {
+    const [{ default: jsPDF }, { default: autoTable }, { default: html2canvas }] = await Promise.all([
+      import('jspdf'), import('jspdf-autotable'), import('html2canvas')
+    ]);
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     const total = approvedReport.length;
     const listPageSize = 18;
@@ -868,12 +891,12 @@
             {#if form?.message}<div class:success={form.success} class:error={!form.success} class="alert">{form.message}</div>{/if}
             <div class="field"><label for="full_name">Full name</label><input id="full_name" name="full_name" required/></div>
             <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" required/></div>
-            <div class="field"><label for="role">Role</label><select id="role" name="role"><option>PROCUREMENT_OFFICER</option><option>PROCUREMENT_MANAGER</option><option>SYSTEM_ADMIN</option></select></div>
+            <div class="field"><label for="role">Role</label><select id="role" name="role"><option>PROCUREMENT_OFFICER</option><option>PROCUREMENT_MANAGER</option><option>SYSTEM_ADMIN</option><option>PRICE_TRACKER</option></select></div>
             <div class="field"><label for="password">Temporary password</label><div class="password-wrap"><input id="password" name="password" type={showAdminCreatePassword ? 'text' : 'password'} minlength="12" maxlength="128" autocomplete="new-password" required/><button class="password-toggle" type="button" aria-label={showAdminCreatePassword ? 'Hide password' : 'Show password'} onclick={() => showAdminCreatePassword = !showAdminCreatePassword}>{#if showAdminCreatePassword}<EyeOff size={17}/>{:else}<Eye size={17}/>{/if}</button></div><small>At least 12 characters with uppercase, lowercase, number, and special characters.</small></div>
             <button class="btn"><Plus size={17}/> Create user</button>
           </form>
           <div class="card table-wrap admin-users-table" style="grid-column:span 2"><table><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead><tbody>
-            {#each adminRows.slice((listPage - 1) * pageSize, listPage * pageSize) as user, index}{@const accountKey = String(user.auth_user_id || user.id || user.email || `admin-${index}`)}<tr><td><strong>{user.full_name}</strong><div class="small muted">{user.email}</div></td><td>{statusLabel(user.role)}</td><td><StatusBadge value={user.is_active ? 'ACTIVE' : 'SUSPENDED'}/></td><td>{formatDateTime(user.last_login)}</td><td><div class="admin-account-menu"><button class="btn ghost sm" class:active={openAdminAccount === accountKey} type="button" aria-expanded={openAdminAccount === accountKey} onclick={(event) => toggleAdminPanel(event, accountKey)}>Manage</button>{#if openAdminAccount === accountKey}<div class="account-actions" tabindex="-1"><form method="POST" action="?/updateAdminAccount" use:enhance><input type="hidden" name="auth_user_id" value={user.auth_user_id}/><label>Full name<input name="full_name" value={user.full_name} required/></label><label>Email<input name="email" type="email" value={user.email} required/></label><label>Role<select name="role"><option selected={user.role === 'PROCUREMENT_OFFICER'}>PROCUREMENT_OFFICER</option><option selected={user.role === 'PROCUREMENT_MANAGER'}>PROCUREMENT_MANAGER</option><option selected={user.role === 'SYSTEM_ADMIN'}>SYSTEM_ADMIN</option></select></label><label>Account status<select name="is_active"><option value="true" selected={user.is_active}>Active</option><option value="false" selected={!user.is_active}>Suspended</option></select></label><button class="btn secondary sm" type="submit">Save changes</button></form><form method="POST" action="?/sendPasswordReset" use:enhance><input type="hidden" name="email" value={user.email}/><button class="btn ghost sm" type="submit">Send reset link</button></form><form method="POST" action="?/deleteAccount" use:enhance onsubmit={() => confirm(`Delete ${user.full_name}? This cannot be undone.`)}><input type="hidden" name="auth_user_id" value={user.auth_user_id}/><input type="hidden" name="account_type" value="admin"/><button class="btn ghost sm danger-text" type="submit">Delete account</button></form></div>{/if}</div></td></tr>{/each}
+            {#each adminRows.slice((listPage - 1) * pageSize, listPage * pageSize) as user, index}{@const accountKey = String(user.auth_user_id || user.id || user.email || `admin-${index}`)}<tr><td><strong>{user.full_name}</strong><div class="small muted">{user.email}</div></td><td>{statusLabel(user.role)}</td><td><StatusBadge value={user.is_active ? 'ACTIVE' : 'SUSPENDED'}/></td><td>{formatDateTime(user.last_login)}</td><td><div class="admin-account-menu"><button class="btn ghost sm" class:active={openAdminAccount === accountKey} type="button" aria-expanded={openAdminAccount === accountKey} onclick={(event) => toggleAdminPanel(event, accountKey)}>Manage</button>{#if openAdminAccount === accountKey}<div class="account-actions" tabindex="-1"><form method="POST" action="?/updateAdminAccount" use:enhance><input type="hidden" name="auth_user_id" value={user.auth_user_id}/><label>Full name<input name="full_name" value={user.full_name} required/></label><label>Email<input name="email" type="email" value={user.email} required/></label><label>Role<select name="role"><option selected={user.role === 'PROCUREMENT_OFFICER'}>PROCUREMENT_OFFICER</option><option selected={user.role === 'PROCUREMENT_MANAGER'}>PROCUREMENT_MANAGER</option><option selected={user.role === 'SYSTEM_ADMIN'}>SYSTEM_ADMIN</option><option selected={user.role === 'PRICE_TRACKER'}>PRICE_TRACKER</option></select></label><label>Account status<select name="is_active"><option value="true" selected={user.is_active}>Active</option><option value="false" selected={!user.is_active}>Suspended</option></select></label><button class="btn secondary sm" type="submit">Save changes</button></form><form method="POST" action="?/sendPasswordReset" use:enhance><input type="hidden" name="email" value={user.email}/><button class="btn ghost sm" type="submit">Send reset link</button></form><form method="POST" action="?/deleteAccount" use:enhance onsubmit={() => confirm(`Delete ${user.full_name}? This cannot be undone.`)}><input type="hidden" name="auth_user_id" value={user.auth_user_id}/><input type="hidden" name="account_type" value="admin"/><button class="btn ghost sm danger-text" type="submit">Delete account</button></form></div>{/if}</div></td></tr>{/each}
           </tbody></table></div>
         </div>
       {:else if data.section === 'reports'}
@@ -917,7 +940,7 @@
 
           <section class="card card-pad overview-chart-card">
             <div class="section-heading tracking-chart-heading">
-              <div><p class="eyebrow">Financial price tracking</p><h2 class="card-title">Product price movement</h2><p class="small muted">Compare one product over time. The group average uses one latest price per reporting hotel and excludes hotels with no price.</p></div>
+              <div><p class="eyebrow">Financial price tracking</p><h2 class="card-title">Product price movement</h2><p class="small muted">Compare one product over time. The group average uses one latest price per hotel in each period and excludes hotels with no price.</p></div>
               <div class="tracking-view-toggle" aria-label="Chart view">
                 <button type="button" class:active={!trackingShowAll} aria-pressed={!trackingShowAll} onclick={() => { trackingView = 'HOTEL'; if (trackingHotel === allPropertiesValue) trackingHotel = hotelProperties[0]?.[0] || ''; }}>Individual hotel</button>
                 <button type="button" class:active={trackingShowAll} aria-pressed={trackingShowAll} onclick={() => { trackingView = 'GROUP'; trackingHotel = allPropertiesValue; }}>All hotels</button>
@@ -929,7 +952,7 @@
               <div class="field tracking-currency"><label for="overview_chart_currency">Currency</label><select id="overview_chart_currency" bind:value={trackingCurrency}><option value="USD">USD</option><option value="ZIG">ZiG</option><option value="ZAR">ZAR</option></select></div>
               <div class="field"><span class="field-label">Time range</span><div class="tracking-period-toggle"><button type="button" class:active={trackingPeriod === 'WEEK'} aria-pressed={trackingPeriod === 'WEEK'} onclick={() => trackingPeriod = 'WEEK'}>Week</button><button type="button" class:active={trackingPeriod === 'MONTH'} aria-pressed={trackingPeriod === 'MONTH'} onclick={() => trackingPeriod = 'MONTH'}>Month</button><button type="button" class:active={trackingPeriod === 'YEAR'} aria-pressed={trackingPeriod === 'YEAR'} onclick={() => trackingPeriod = 'YEAR'}>12 months</button></div></div>
             </div>
-            <div class="overview-chart-meta"><span>Currency: <strong>{trackingCurrency}</strong></span><span>Hotel prices plotted: <strong>{trackingObservationCount}</strong></span><span>Average formula: <strong>available hotel total ÷ reporting hotels</strong></span></div>
+            <div class="overview-chart-meta"><span>Currency: <strong>{trackingCurrency}</strong></span><span>Hotel prices plotted: <strong>{trackingObservationCount}</strong></span><span>Average formula: <strong>available hotel total ÷ hotels with a price</strong></span></div>
             {#if trackingHasData}
               <div class="line-chart-wrap"><svg viewBox="0 0 800 270" role="img" aria-label={trackingShowAll ? 'All property product prices against group average' : `${trackingHotel} product price against group average`}>
                 {#each trackingChartTicks as tick}<line x1="80" y1={trackingChartY(tick)} x2="750" y2={trackingChartY(tick)} class="chart-grid-line"/><text x="72" y={trackingChartY(tick) + 4} text-anchor="end" class="chart-axis-label">{formatChartValue(tick, trackingCurrency)}</text>{/each}
@@ -1065,7 +1088,7 @@
         <div class="page-head"><div><p class="eyebrow">Price Benchmark</p><h1>Review Queue</h1><p class="muted">Use this quality-control workspace to validate uploaded quotation lines before they become active prices, and to investigate duplicates or outliers.</p></div></div>
         <nav class="price-module-nav" aria-label="Price Benchmark pages">{#each priceLinks as [href, label]}<a class:active={data.section === href.replace('/admin/','')} href={href}>{label}</a>{/each}</nav>
         <div class="grid-4 review-stats"><article class="card stat"><Tags/><strong>{duplicateBenchmarkItems.length}</strong><span>Duplicate groups</span><small>Catalogue names requiring review</small></article><article class="card stat"><AlertTriangle/><strong>{invalidUploadLines.length}</strong><span>Invalid lines</span><small>Blocked from publication</small></article><article class="card stat"><TrendingUp/><strong>{outlierBenchmarkObservations.length}</strong><span>Suspicious outliers</span><small>Published observations flagged</small></article><article class="card stat"><Upload/><strong>{reviewBatches.length}</strong><span>Unapproved uploads</span><small>Batches awaiting publication</small></article></div>
-        <div class="grid-2 review-grid"><section class="card card-pad"><div class="section-heading"><div><h2 class="card-title">Unapproved quotation batches</h2><p class="small muted">Only valid and non-duplicate lines can be published.</p></div></div><div class="table-wrap"><table><thead><tr><th>Document</th><th>Uploaded</th><th>Lines</th><th>Action</th></tr></thead><tbody>{#each pagedReviewBatches as batch}<tr><td><strong>{batch.file_name}</strong><div class="small muted">{batch.content_type}</div></td><td>{formatDateTime(batch.uploaded_at)}</td><td>{benchmarkUploadLines.filter((line: any) => line.batch_id === batch.id).length}<div class="small muted">{benchmarkUploadLines.filter((line: any) => line.batch_id === batch.id && line.validation_status !== 'VALID').length} blocked</div></td><td>{#if ['SYSTEM_ADMIN','PROCUREMENT_MANAGER'].includes(data.admin.role)}<form method="POST" action="?/publishBenchmarkBatch" use:enhance><input type="hidden" name="batch_id" value={batch.id}/><button class="btn sm" type="submit">Publish batch</button></form>{:else}<span class="small muted">Manager approval required</span>{/if}</td></tr>{:else}<tr><td colspan="4"><EmptyState title="No quotation batches awaiting review"/></td></tr>{/each}</tbody></table></div><div class="table-pagination compact"><span>Showing {reviewBatches.length ? (reviewBatchPage - 1) * pageSize + 1 : 0}–{Math.min(reviewBatchPage * pageSize, reviewBatches.length)} of {reviewBatches.length}</span><div><button class="btn secondary sm" disabled={reviewBatchPage === 1} onclick={() => reviewBatchPage -= 1}>Previous</button><span>Page {reviewBatchPage} of {reviewBatchPageCount}</span><button class="btn secondary sm" disabled={reviewBatchPage >= reviewBatchPageCount} onclick={() => reviewBatchPage += 1}>Next</button></div></div></section><section class="card card-pad"><div class="section-heading"><div><h2 class="card-title">Invalid and duplicate lines</h2><p class="small muted">These rows must be corrected and uploaded again before publication.</p></div></div><div class="table-wrap"><table><thead><tr><th>Batch</th><th>Line</th><th>Item</th><th>Status</th><th>Reason</th></tr></thead><tbody>{#each pagedInvalidUploadLines as line}<tr><td>{batchById.get(line.batch_id)?.file_name || 'Quotation'}</td><td>{line.line_number}</td><td>{line.price_benchmark_items?.item_name || line.raw_item_name || 'Unmapped item'}</td><td><StatusBadge value={line.validation_status}/></td><td>{(line.validation_messages || []).join(' ')}</td></tr>{:else}<tr><td colspan="5"><EmptyState title="No blocked lines"/></td></tr>{/each}</tbody></table></div><div class="table-pagination compact"><span>Showing {invalidUploadLines.length ? (invalidLinePage - 1) * pageSize + 1 : 0}–{Math.min(invalidLinePage * pageSize, invalidUploadLines.length)} of {invalidUploadLines.length}</span><div><button class="btn secondary sm" disabled={invalidLinePage === 1} onclick={() => invalidLinePage -= 1}>Previous</button><span>Page {invalidLinePage} of {invalidLinePageCount}</span><button class="btn secondary sm" disabled={invalidLinePage >= invalidLinePageCount} onclick={() => invalidLinePage += 1}>Next</button></div></div></section></div>
+        <div class="grid-2 review-grid"><section class="card card-pad"><div class="section-heading"><div><h2 class="card-title">Unapproved quotation batches</h2><p class="small muted">Only valid and non-duplicate lines can be published.</p></div></div><div class="table-wrap"><table><thead><tr><th>Document</th><th>Uploaded</th><th>Lines</th><th>Action</th></tr></thead><tbody>{#each pagedReviewBatches as batch}{@const lineStats = uploadLineStats.get(batch.id) || { total: 0, blocked: 0 }}<tr><td><strong>{batch.file_name}</strong><div class="small muted">{batch.content_type}</div></td><td>{formatDateTime(batch.uploaded_at)}</td><td>{lineStats.total}<div class="small muted">{lineStats.blocked} blocked</div></td><td>{#if ['SYSTEM_ADMIN','PROCUREMENT_MANAGER'].includes(data.admin.role)}<form method="POST" action="?/publishBenchmarkBatch" use:enhance><input type="hidden" name="batch_id" value={batch.id}/><button class="btn sm" type="submit">Publish batch</button></form>{:else}<span class="small muted">Manager approval required</span>{/if}</td></tr>{:else}<tr><td colspan="4"><EmptyState title="No quotation batches awaiting review"/></td></tr>{/each}</tbody></table></div><div class="table-pagination compact"><span>Showing {reviewBatches.length ? (reviewBatchPage - 1) * pageSize + 1 : 0}–{Math.min(reviewBatchPage * pageSize, reviewBatches.length)} of {reviewBatches.length}</span><div><button class="btn secondary sm" disabled={reviewBatchPage === 1} onclick={() => reviewBatchPage -= 1}>Previous</button><span>Page {reviewBatchPage} of {reviewBatchPageCount}</span><button class="btn secondary sm" disabled={reviewBatchPage >= reviewBatchPageCount} onclick={() => reviewBatchPage += 1}>Next</button></div></div></section><section class="card card-pad"><div class="section-heading"><div><h2 class="card-title">Invalid and duplicate lines</h2><p class="small muted">These rows must be corrected and uploaded again before publication.</p></div></div><div class="table-wrap"><table><thead><tr><th>Batch</th><th>Line</th><th>Item</th><th>Status</th><th>Reason</th></tr></thead><tbody>{#each pagedInvalidUploadLines as line}<tr><td>{batchById.get(line.batch_id)?.file_name || 'Quotation'}</td><td>{line.line_number}</td><td>{line.price_benchmark_items?.item_name || line.raw_item_name || 'Unmapped item'}</td><td><StatusBadge value={line.validation_status}/></td><td>{(line.validation_messages || []).join(' ')}</td></tr>{:else}<tr><td colspan="5"><EmptyState title="No blocked lines"/></td></tr>{/each}</tbody></table></div><div class="table-pagination compact"><span>Showing {invalidUploadLines.length ? (invalidLinePage - 1) * pageSize + 1 : 0}–{Math.min(invalidLinePage * pageSize, invalidUploadLines.length)} of {invalidUploadLines.length}</span><div><button class="btn secondary sm" disabled={invalidLinePage === 1} onclick={() => invalidLinePage -= 1}>Previous</button><span>Page {invalidLinePage} of {invalidLinePageCount}</span><button class="btn secondary sm" disabled={invalidLinePage >= invalidLinePageCount} onclick={() => invalidLinePage += 1}>Next</button></div></div></section></div>
         <div class="grid-2 review-grid"><section class="card card-pad"><div class="section-heading"><div><h2 class="card-title">Duplicate catalogue items</h2><p class="small muted">Similar names may represent the same benchmark item.</p></div></div>{#each duplicateBenchmarkItems as group}<div class="review-group"><strong>{group[0].item_name}</strong>{#each group as item}<span>{item.item_code} · {item.item_name} · per {item.standard_uom}</span>{/each}</div>{:else}<EmptyState title="No duplicate item groups detected"/>{/each}</section><section class="card card-pad"><div class="section-heading"><div><h2 class="card-title">Suspicious price outliers</h2><p class="small muted">Outliers are retained for visibility but should be checked against the source quote.</p></div></div><div class="table-wrap"><table><thead><tr><th>Item</th><th>Supplier</th><th>Price</th><th>Reference</th></tr></thead><tbody>{#each pagedOutlierObservations as row}<tr><td>{row.price_benchmark_items?.item_name}</td><td>{row.supplier_name}<div class="small muted">{row.supplier_region}</div></td><td>{formatBenchmarkMoney(Number(row.normalized_price), row.currency)}</td><td>{formatBenchmarkMoney(Number(row.quality_flags?.reference_price), row.currency)}</td></tr>{:else}<tr><td colspan="4"><EmptyState title="No outlier flags recorded"/></td></tr>{/each}</tbody></table></div><div class="table-pagination compact"><span>Showing {outlierBenchmarkObservations.length ? (outlierPage - 1) * pageSize + 1 : 0}–{Math.min(outlierPage * pageSize, outlierBenchmarkObservations.length)} of {outlierBenchmarkObservations.length}</span><div><button class="btn secondary sm" disabled={outlierPage === 1} onclick={() => outlierPage -= 1}>Previous</button><span>Page {outlierPage} of {outlierPageCount}</span><button class="btn secondary sm" disabled={outlierPage >= outlierPageCount} onclick={() => outlierPage += 1}>Next</button></div></div></section></div>
       {:else if data.section === 'sustainability'}
         {@const approved = sustainabilityRows}

@@ -6,6 +6,7 @@ import { businessCategories } from '$lib/constants';
 import { getTrustedAppOrigin } from '$lib/server/app-origin';
 import { tryEncryptField } from '$lib/server/crypto';
 import { applicationSubmittedTemplate, sendTransactionalEmail } from '$lib/server/mailer';
+import { writeAuditEvent } from '$lib/server/audit';
 
 const CONSENT_VERSION = '2026-08-03-v1';
 const text = (form: FormData, key: string) => String(form.get(key) || '').trim();
@@ -148,6 +149,7 @@ export const actions = {
         stage: 'account'
       });
     }
+    void writeAuditEvent({ userType: 'vendor', userEmail: email, action: 'VENDOR_ACCOUNT_CREATED', description: 'Vendor account created.', resourceType: 'auth_user', resourceId: created.user.id, resourceName: email, metadata: { email_verified: Boolean(created.session) } });
     if (!created.session) return { success: true, verificationPending: true, email, message: 'Check your email and follow the secure verification link. After verification, sign in to continue your registration.', stage: 'account' };
     throw redirect(303, '/register?step=2');
   },
@@ -174,6 +176,7 @@ export const actions = {
         stage: 'account', verificationPending: true, email
       });
     }
+    void writeAuditEvent({ userType: 'vendor', userEmail: email, action: 'VENDOR_VERIFICATION_EMAIL_RESENT', description: 'Vendor verification email resent.', resourceType: 'auth_user', resourceName: email });
     return {
       success: true,
       verificationPending: true,
@@ -199,6 +202,7 @@ export const actions = {
     const admin = createClient(url, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
     const { error } = await admin.from('supplier_registration_drafts').upsert({ auth_user_id: user.id, payload, step, updated_at: new Date().toISOString() }, { onConflict: 'auth_user_id' });
     if (error) return fail(400, { message: 'We could not save your online draft. Please try again.', stage: 'details' });
+    await writeAuditEvent({ userType: 'vendor', userEmail: user.email, action: 'SUPPLIER_REGISTRATION_DRAFT_SAVED', description: 'Supplier registration draft saved.', resourceType: 'supplier_registration_draft', resourceId: user.id, resourceName: user.email, metadata: { step, field_count: Object.keys(payload).length } });
     return { success: true, message: 'Application saved securely to your account.', stage: 'details' };
   },
 
@@ -328,6 +332,7 @@ export const actions = {
       return fail(400, { message: registrationError(`Could not save the supporting details: ${relatedError.message}`), stage: 'details' });
     }
     await admin.from('supplier_registration_drafts').delete().eq('auth_user_id', user.id);
+    await writeAuditEvent({ userType: 'vendor', supplierId: supplier.id, userEmail: email, userName: text(form, 'company_name'), action: 'SUPPLIER_REGISTRATION_STARTED', description: 'Supplier registration details saved and registration started.', resourceType: 'supplier', resourceId: supplier.id, resourceName: text(form, 'company_name'), metadata: { categories, is_farmer: isFarmer } });
     throw redirect(303, '/register?step=4');
   },
 

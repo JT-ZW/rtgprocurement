@@ -58,19 +58,21 @@
 <div class="app-shell">
   <aside class:open={menuOpen} class="sidebar">
     <div class="side-brand">
-      <a href="/admin/dashboard" class="brand">
+      <a href={profile?.role === 'PRICE_TRACKER' ? '/admin/price-tracking' : '/admin/dashboard'} class="brand">
         <img class="rtg-logo" src="/RTG%20Logo.png" alt="RTG Logo"/><span>Procurement</span>
       </a>
     </div>
     <nav class="side-nav">
-      <button class="nav-group" class:expanded={supplierOpen} onclick={() => supplierOpen = !supplierOpen} aria-expanded={supplierOpen}><span><Building2 size={17}/> Supplier registration</span>{#if supplierOpen}<ChevronDown size={16}/>{:else}<ChevronRight size={16}/>{/if}</button>
-      {#if supplierOpen}{#each supplierLinks as [href, label, Icon]}
-        {#if !['/admin/users/admin','/admin/users/vendors'].includes(href) || profile?.role === 'SYSTEM_ADMIN'}
-          <a class="sub-link" class:active={page.url.pathname === href || (href === '/admin/suppliers' && page.url.pathname.startsWith('/admin/supplier/'))} {href} onclick={() => menuOpen = false}>
-            <Icon /> <span>{label}</span>
-          </a>
-        {/if}
-      {/each}{/if}
+      {#if profile?.role !== 'PRICE_TRACKER'}
+        <button class="nav-group" class:expanded={supplierOpen} onclick={() => supplierOpen = !supplierOpen} aria-expanded={supplierOpen}><span><Building2 size={17}/> Supplier registration</span>{#if supplierOpen}<ChevronDown size={16}/>{:else}<ChevronRight size={16}/>{/if}</button>
+        {#if supplierOpen}{#each supplierLinks as [href, label, Icon]}
+          {#if !['/admin/users/admin','/admin/users/vendors'].includes(href) || profile?.role === 'SYSTEM_ADMIN'}
+            <a class="sub-link" class:active={page.url.pathname === href || (href === '/admin/suppliers' && page.url.pathname.startsWith('/admin/supplier/'))} {href} onclick={() => menuOpen = false}>
+              <Icon /> <span>{label}</span>
+            </a>
+          {/if}
+        {/each}{/if}
+      {/if}
       <button class="nav-group" class:expanded={procurementOpen} onclick={() => procurementOpen = !procurementOpen} aria-expanded={procurementOpen}><span><ClipboardList size={17}/> Price Tracking</span>{#if procurementOpen}<ChevronDown size={16}/>{:else}<ChevronRight size={16}/>{/if}</button>
       {#if procurementOpen}{#each procurementLinks as [href, label, Icon]}
         <a class="sub-link" class:active={page.url.pathname === href} {href} onclick={() => menuOpen = false}><Icon/><span>{label}</span></a>
